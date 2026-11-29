@@ -245,6 +245,30 @@ pub fn add_app_profile_sync(process_name: String, power_profile: String, fan_mod
     });
 }
 
+pub async fn get_game_mode_trigger_async() -> Result<String, Box<dyn std::error::Error>> {
+    let conn = get_conn().await?;
+    let proxy = AppProfilesProxy::new(&conn).await?;
+    Ok(proxy.get_game_mode_trigger().await?)
+}
+
+pub fn set_game_mode_trigger_sync(
+    enabled: bool,
+    power_profile: &'static str,
+    fan_mode: &'static str,
+    allow_on_battery: bool,
+) {
+    spawn_dbus(move |conn| async move {
+        if let Ok(proxy) = AppProfilesProxy::new(&conn).await {
+            if let Err(e) = proxy
+                .set_game_mode_trigger(enabled, power_profile, fan_mode, allow_on_battery)
+                .await
+            {
+                notify_dbus_error(crate::i18n::t("dbus_err_ctx_gamemode"), &e).await;
+            }
+        }
+    });
+}
+
 pub fn remove_app_profile_sync(process_name: String) {
     spawn_dbus(move |conn| async move {
         if let Ok(proxy) = AppProfilesProxy::new(&conn).await {

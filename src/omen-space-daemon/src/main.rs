@@ -11,6 +11,7 @@ mod evdev_monitor;
 mod fan;
 mod fan_cleaning;
 mod game_automation;
+mod gamemode;
 mod hid_wizard;
 mod hotkey_monitor;
 mod mux;
@@ -60,6 +61,11 @@ fn attach_services<'a>(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    // Unprivileged GameMode watcher, spawned by this daemon as the desktop user (#410).
+    if std::env::args().nth(1).as_deref() == Some(gamemode::WATCH_ARG) {
+        std::process::exit(gamemode::run_watcher().await);
+    }
+
     // Only the hotkey monitor is promoted to info: its "Detected Hotkey" line is the
     // first thing to check when Shift+F2 / the Omen key does nothing. Everything else
     // keeps the quiet default; RUST_LOG still overrides this.
@@ -106,6 +112,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let game_auto =
         game_automation::GameAutomationService::new(power_service.clone(), fan_service.clone());
     game_auto.start_monitor();
+    game_auto.start_gamemode_monitor();
 
     let power_auto = power_automation::PowerAutomationService::new(power_service.clone());
     power_auto.start_monitor();

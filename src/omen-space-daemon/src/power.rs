@@ -275,9 +275,48 @@ pub struct PowerService {
     last_error: Arc<Mutex<Option<String>>>,
     apply_lock: Arc<Mutex<()>>,
     ppd_suppress_until: Arc<Mutex<Option<std::time::Instant>>>,
+    /// Feral GameMode currently holds the CPU governor at `performance` (#410).
+    gamemode_holds_governor: Arc<std::sync::atomic::AtomicBool>,
+    /// A PPD sync was skipped while GameMode held the governor.
+    ppd_resync_pending: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// While GameMode pins the governor to `performance`, the kernel (intel_pstate /
+/// amd-pstate) rejects any EPP other than `performance` with EBUSY. Asking
+/// power-profiles-daemon for another profile then fails (and PPD keeps
+/// announcing its old profile), so only `performance` is synced to PPD during
+/// that time; the rest is synced once GameMode releases the governor (#410).
+pub(crate) fn defer_ppd_sync(gamemode_holds_governor: bool, profile: &str) -> bool {
+    gamemode_holds_governor && profile != "performance"
 }
 
 impl PowerService {
+    pub fn set_gamemode_holds_governor(&self, held: bool) {
+        self.gamemode_holds_governor
+            .store(held, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Push the current profile to PPD if a sync was deferred while GameMode
+    /// held the governor.
+    pub async fn resync_ppd_if_pending(&self) {
+        if !self
+            .ppd_resync_pending
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        if !self.is_system_power_sync_enabled().await || Self::has_custom_power_manager() {
+            return;
+        }
+        let active = self.current_profile().await;
+        info!(
+            "[PPD sync] GameMode released the CPU governor; syncing deferred '{}'",
+            active
+        );
+        self.arm_ppd_suppression().await;
+        let _ = Self::sync_ppd(&active).await;
+    }
+
     pub async fn check_acpi_healthy() -> bool {
         acpi_is_healthy_at(&PowerSysfsPaths::system(), Arc::new(RealSysfsIo)).await
     }
@@ -364,6 +403,22 @@ impl PowerService {
                 "[PPD sync] Ignoring external ActiveProfile '{}' (system_power_sync disabled or external manager active)",
                 profile
             );
+            return true;
+        }
+        if self
+            .gamemode_holds_governor
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            // PPD cannot apply non-performance profiles while GameMode pins the
+            // governor; when the platform profile changes under it, it fails and
+            // re-announces its stale profile. Adopting that would undo our (or
+            // the user's) switch, so ignore it and resync once released (#410).
+            info!(
+                "[PPD sync] Ignoring ActiveProfile '{}' while GameMode holds the CPU governor",
+                profile
+            );
+            self.ppd_resync_pending
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             return true;
         }
         if self.is_ppd_echo_suppressed().await {
@@ -457,6 +512,8 @@ impl PowerService {
             last_error: Arc::new(Mutex::new(None)),
             apply_lock: Arc::new(Mutex::new(())),
             ppd_suppress_until: Arc::new(Mutex::new(None)),
+            gamemode_holds_governor: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ppd_resync_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         if load_rapl {
@@ -1058,7 +1115,21 @@ impl PowerService {
                 return Err(first_error
                     .unwrap_or_else(|| format!("Hardware rejected power profile '{}'", profile)));
             }
-            if is_real_sys && sync_to_ppd && allow_sys_sync {
+            let deferred = defer_ppd_sync(
+                self.gamemode_holds_governor
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                profile,
+            );
+            if is_real_sys && sync_to_ppd && allow_sys_sync && deferred {
+                info!(
+                    "[PPD sync] deferring '{}' until GameMode releases the CPU governor",
+                    profile
+                );
+                self.ppd_resync_pending
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            } else if is_real_sys && sync_to_ppd && allow_sys_sync {
+                self.ppd_resync_pending
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
                 let s76_profile = match profile {
                     "performance" => "performance",
                     "power-saver" => "battery",
@@ -1705,6 +1776,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn ppd_announcements_are_ignored_while_gamemode_holds_governor() {
+        let dir = std::env::temp_dir().join(format!("omen-power-gm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = mock_paths(&dir);
+        let io = MockSysfsIo::default();
+        io.set_file(&paths.acpi_platform_profile, "balanced");
+        io.set_file(
+            dir.join("acpi/platform_profile_choices"),
+            "low-power balanced performance",
+        );
+        let svc = PowerService::new_with_paths(
+            dir.join("power.json"),
+            paths.clone(),
+            Arc::new(io.clone()),
+            false,
+        )
+        .await
+        .unwrap();
+        svc.set_profile_result("power-saver", false).await.unwrap();
+
+        // PPD re-announcing its stale "performance" mid-game must not undo the switch (#410).
+        svc.set_gamemode_holds_governor(true);
+        let writes_before = io.writes().len();
+        assert!(svc.set_profile_from_ppd("performance").await);
+        assert_eq!(svc.current_profile().await, "power-saver");
+        assert_eq!(io.writes().len(), writes_before);
+        assert!(svc
+            .ppd_resync_pending
+            .load(std::sync::atomic::Ordering::SeqCst));
+
+        // Once released, PPD changes are followed again.
+        svc.set_gamemode_holds_governor(false);
+        *svc.ppd_suppress_until.lock().await = None;
+        assert!(svc.set_profile_from_ppd("balanced").await);
+        assert_eq!(svc.current_profile().await, "balanced");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn sim_valid_switch_verifies_readback_and_suppresses_ppd_echo_loop() {
         let dir = std::env::temp_dir().join(format!("omen-power-ok-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1893,5 +2003,19 @@ pub(crate) mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod gamemode_ppd_tests {
+    use super::defer_ppd_sync;
+
+    #[test]
+    fn only_non_performance_profiles_are_deferred_while_gamemode_holds_governor() {
+        assert!(!defer_ppd_sync(false, "balanced"));
+        assert!(!defer_ppd_sync(false, "power-saver"));
+        assert!(!defer_ppd_sync(true, "performance"));
+        assert!(defer_ppd_sync(true, "balanced"));
+        assert!(defer_ppd_sync(true, "power-saver"));
     }
 }

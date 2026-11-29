@@ -355,6 +355,15 @@ pub trait AppProfiles {
         fan_mode: &str,
     ) -> zbus::Result<String>;
     async fn remove_profile(&self, process_name: &str) -> zbus::Result<String>;
+    /// Feral GameMode trigger settings + live state as JSON (#410).
+    async fn get_game_mode_trigger(&self) -> zbus::Result<String>;
+    async fn set_game_mode_trigger(
+        &self,
+        enabled: bool,
+        power_profile: &str,
+        fan_mode: &str,
+        allow_on_battery: bool,
+    ) -> zbus::Result<String>;
 }
 
 // ── Graphical Session Environment Auto-Repair ─────────────────────────────────

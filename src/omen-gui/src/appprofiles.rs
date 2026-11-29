@@ -85,6 +85,9 @@ pub fn build_page(window: &adw::ApplicationWindow) -> gtk::Box {
     enable_group.add(&enable_row);
     page.append(&enable_group);
 
+    // ── Feral GameMode trigger (#410) ─────────────────────────
+    page.append(&build_gamemode_group());
+
     // ── Predefined profiles (Dynamic) ─────────────────────────
     let profiles_container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -139,6 +142,180 @@ pub fn build_page(window: &adw::ApplicationWindow) -> gtk::Box {
     });
 
     page
+}
+
+const GM_POWER: [&str; 3] = ["performance", "balanced", "power-saver"];
+const GM_FAN: [&str; 3] = ["auto", "max", "custom"];
+
+fn build_gamemode_group() -> adw::PreferencesGroup {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let group = adw::PreferencesGroup::builder()
+        .title(i18n::t("gm_title"))
+        .description(i18n::t("gm_desc"))
+        .build();
+
+    let enable_row = adw::SwitchRow::builder()
+        .title(i18n::t("gm_enable"))
+        .subtitle(i18n::t("gm_enable_sub"))
+        .build();
+    let power_row = adw::ComboRow::builder()
+        .title(i18n::t("gm_power"))
+        .model(&gtk::StringList::new(&["Performance", "Balanced", "Eco"]))
+        .build();
+    let fan_row = adw::ComboRow::builder()
+        .title(i18n::t("gm_fan"))
+        .model(&gtk::StringList::new(&["Auto", "Max", "Custom"]))
+        .build();
+    let battery_row = adw::SwitchRow::builder()
+        .title(i18n::t("gm_on_battery"))
+        .subtitle(i18n::t("gm_on_battery_sub"))
+        .build();
+    let status_row = adw::ActionRow::builder()
+        .title(i18n::t("gm_status"))
+        .subtitle("…")
+        .build();
+    status_row.add_prefix(
+        &gtk::Image::builder()
+            .icon_name("applications-games-symbolic")
+            .pixel_size(20)
+            .build(),
+    );
+    power_row.set_sensitive(false);
+    fan_row.set_sensitive(false);
+    battery_row.set_sensitive(false);
+
+    group.add(&enable_row);
+    group.add(&power_row);
+    group.add(&fan_row);
+    group.add(&battery_row);
+    group.add(&status_row);
+
+    // Ignore change notifications while we populate the rows from the daemon.
+    let loading = Rc::new(Cell::new(true));
+
+    let push = {
+        let (en, pw, fa, ba, loading) = (
+            enable_row.clone(),
+            power_row.clone(),
+            fan_row.clone(),
+            battery_row.clone(),
+            loading.clone(),
+        );
+        Rc::new(move || {
+            let on = en.is_active();
+            pw.set_sensitive(on);
+            fa.set_sensitive(on);
+            ba.set_sensitive(on);
+            if loading.get() {
+                return;
+            }
+            daemon_client::set_game_mode_trigger_sync(
+                on,
+                GM_POWER[(pw.selected() as usize).min(2)],
+                GM_FAN[(fa.selected() as usize).min(2)],
+                ba.is_active(),
+            );
+        })
+    };
+    {
+        let p = push.clone();
+        enable_row.connect_active_notify(move |_| p());
+    }
+    {
+        let p = push.clone();
+        power_row.connect_selected_notify(move |_| p());
+    }
+    {
+        let p = push.clone();
+        fan_row.connect_selected_notify(move |_| p());
+    }
+    {
+        let p = push.clone();
+        battery_row.connect_active_notify(move |_| p());
+    }
+
+    // Initial load of the saved settings, then a light status refresh while visible.
+    {
+        let (en, pw, fa, ba, st, loading, push) = (
+            enable_row.clone(),
+            power_row.clone(),
+            fan_row.clone(),
+            battery_row.clone(),
+            status_row.clone(),
+            loading.clone(),
+            push.clone(),
+        );
+        glib::spawn_future_local(async move {
+            if let Ok(json) = daemon_client::get_game_mode_trigger_async().await {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                    let get_s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+                    en.set_active(v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false));
+                    pw.set_selected(
+                        GM_POWER
+                            .iter()
+                            .position(|p| *p == get_s("power_profile"))
+                            .unwrap_or(0) as u32,
+                    );
+                    fa.set_selected(
+                        GM_FAN
+                            .iter()
+                            .position(|f| *f == get_s("fan_mode"))
+                            .unwrap_or(0) as u32,
+                    );
+                    ba.set_active(
+                        v.get("allow_on_battery")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
+                    );
+                    st.set_subtitle(&gamemode_status_text(&v));
+                }
+                loading.set(false);
+                push(); // only refreshes sensitivity while loading was true
+            } else {
+                st.set_subtitle(i18n::t("gm_status_error"));
+                en.set_sensitive(false);
+            }
+        });
+    }
+
+    let weak = status_row.downgrade();
+    glib::timeout_add_seconds_local(3, move || {
+        let Some(row) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if row.is_mapped() {
+            glib::spawn_future_local(async move {
+                if let Ok(json) = daemon_client::get_game_mode_trigger_async().await {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                        row.set_subtitle(&gamemode_status_text(&v));
+                    }
+                }
+            });
+        }
+        glib::ControlFlow::Continue
+    });
+
+    group
+}
+
+fn gamemode_status_text(v: &serde_json::Value) -> String {
+    if let Some(app) = v.get("app_profile_override").and_then(|x| x.as_str()) {
+        return i18n::t("gm_status_override").replace("{}", app);
+    }
+    if !v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return i18n::t("gm_status_disabled").to_string();
+    }
+    let games = v.get("client_count").and_then(|x| x.as_u64()).unwrap_or(0);
+    match v.get("watcher").and_then(|x| x.as_str()).unwrap_or("") {
+        "watching" if games > 0 => i18n::t("gm_status_active").replace("{}", &games.to_string()),
+        "watching" => i18n::t("gm_status_watching").to_string(),
+        "not_installed" => i18n::t("gm_status_not_installed").to_string(),
+        "no_session" => i18n::t("gm_status_no_session").to_string(),
+        "starting" => i18n::t("gm_status_starting").to_string(),
+        _ => i18n::t("gm_status_error").to_string(),
+    }
 }
 
 async fn reload_profiles(container: &gtk::Box) {
