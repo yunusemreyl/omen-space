@@ -1860,7 +1860,7 @@
             ],
             "allow_decoupled_wmi_thermal_policy_fallback": false,
             "has_mux_switch": false,
-            "supports_gpu_power_boost": false,
+            "supports_gpu_power_boost": true,
             "supports_advanced_optimus": false,
             "has_keyboard_backlight": true,
             "has_four_zone_rgb": true,
@@ -1871,7 +1871,7 @@
             "supports_power_limits": true,
             "supports_battery_care": true,
             "linux_assessment": null,
-            "notes": "GitHub #110 (16-r0xxx) + #155 (15-fb2082wm) — ProductId 8C2F is shared across the 15\" and 16\" Victus Ryzen 2024+ chassis. Capabilities were inferred from the 16\" report and are not yet confirmed on the 15\" chassis. Keyboard entry 8C2F already present in KeyboardModelDatabase. RequiredCpuVendor=AMD added after GitHub #172 (board 8BBE) showed the same \"16-r0\" WMI name pattern also matches an Intel machine, which must not inherit this AMD-only capability profile via the name-pattern fallback."
+            "notes": "GitHub #110 (16-r0xxx) + #155 (15-fb2082wm) — ProductId 8C2F is shared across the 15\" and 16\" Victus Ryzen 2024+ chassis. BIOS F.10 DSDT/SSD4 on Victus 15-fb2xxx (Ryzen 5 8645HS + RTX 4050) confirms V0 Victus-S thermal policy (0x01 Performance / 0x00 Default), full WMI 0x21/0x22 cTGP+PPAB support wired to _SB.NPCF (NVDA0820), GM2F 12-entry fan table (1600-4300 RPM), and 0xFF EC-auto fan handoff. RequiredCpuVendor=AMD prevents Intel 16-r0 matches from inheriting this profile."
         },
         {
             "product_id": "88DB",

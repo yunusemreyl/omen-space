@@ -485,4 +485,18 @@ mod tests {
         assert_eq!(board["fan_zone_count"].as_u64(), Some(2));
         assert_eq!(board["has_mux_switch"].as_bool(), Some(false));
     }
+
+    #[test]
+    fn board_8c2f_gpu_boost_enabled() {
+        let json = boards_json();
+        let board =
+            get_board(&json, "8C2F").expect("Board 8C2F (Victus 15-fb2xxx) must be in boards.json");
+        assert!(
+            is_verified(&json, "8C2F"),
+            "Board 8C2F must appear in verified_boards"
+        );
+        assert_eq!(board["supports_gpu_power_boost"].as_bool(), Some(true));
+        assert_eq!(board["fan_zone_count"].as_u64(), Some(2));
+        assert_eq!(board["has_mux_switch"].as_bool(), Some(false));
+    }
 }
