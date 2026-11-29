@@ -115,6 +115,13 @@ impl DesktopNotifier {
         true
     }
 
+    /// `(user, dbus_session_address, xdg_runtime_dir)` of the active desktop
+    /// session, for helpers that must talk to that user's session bus (#410).
+    pub(crate) fn active_session_bus() -> Option<(String, String, String)> {
+        let (user, _, dbus_addr, xdg_runtime, _) = Self::find_user_session_env()?;
+        Some((user, dbus_addr, xdg_runtime))
+    }
+
     /// Home directory of the active graphical user. Used by the hotkey monitor
     /// to locate `~/.config/omenspace/settings.json` (which the unprivileged
     /// GUI writes).

@@ -150,7 +150,7 @@ pub(crate) async fn handle_ac_transition(
     }
 }
 
-fn is_ac_power_connected() -> bool {
+pub(crate) fn is_ac_power_connected() -> bool {
     let ps = Path::new("/sys/class/power_supply");
     if find_battery_path(ps).is_none() {
         return true;
