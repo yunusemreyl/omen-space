@@ -1852,6 +1852,7 @@
             "fan_zone_count": 2,
             "max_fan_speed_percent": 100,
             "min_fan_speed_percent": 0,
+            "prefer_ec_auto_fan": true,
             "supports_performance_modes": true,
             "performance_modes": [
                 "Default",
@@ -1871,7 +1872,7 @@
             "supports_power_limits": true,
             "supports_battery_care": true,
             "linux_assessment": null,
-            "notes": "GitHub #110 (16-r0xxx) + #155 (15-fb2082wm) — ProductId 8C2F is shared across the 15\" and 16\" Victus Ryzen 2024+ chassis. BIOS F.10 DSDT/SSD4 on Victus 15-fb2xxx (Ryzen 5 8645HS + RTX 4050) confirms V0 Victus-S thermal policy (0x01 Performance / 0x00 Default), full WMI 0x21/0x22 cTGP+PPAB support wired to _SB.NPCF (NVDA0820), GM2F 12-entry fan table (1600-4300 RPM), and 0xFF EC-auto fan handoff. RequiredCpuVendor=AMD prevents Intel 16-r0 matches from inheriting this profile."
+            "notes": "GitHub #110 (16-r0xxx) + #155 (15-fb2082wm) — ProductId 8C2F is shared across the 15\" and 16\" Victus Ryzen 2024+ chassis. Hardware-verified on Linux (Victus 15-fb2xxx, BIOS F.10, Ryzen 5 8645HS + RTX 4050): V0 Victus-S thermal policy (0x01 Performance / 0x00 Default), WMI 0x21/0x22 cTGP+PPAB unlocking full 75W Dynamic Boost via _SB.NPCF (NVDA0820), GM2F fan table (4300/4100 RPM), and 0xFF EC-auto handoff (0 RPM at idle, prefer_ec_auto_fan=true). RequiredCpuVendor=AMD prevents Intel 16-r0 matches from inheriting this profile."
         },
         {
             "product_id": "88DB",

@@ -1148,14 +1148,13 @@ static int hp_wmi_fan_speed_max_set(int enabled)
 }
 
 /*
- * On Victus 15-fb2xxx / 15-fb3xxx boards (8C2F, 8DD0), writing 0x00 to WMI 0x2E
- * stops the fans while user-defined mode is active; writing 0xFF immediately
- * hands fan control back to the EC's built-in curve.
+ * On Victus 15-fb2xxx (8C2F), writing 0x00 to WMI 0x2E stops the fans while
+ * user-defined mode is active; writing 0xFF immediately hands fan control back
+ * to the EC's built-in curve.
  */
 static bool is_victus_s_ff_auto_fan_board(void)
 {
-	return dmi_match(DMI_BOARD_NAME, "8C2F") ||
-	       dmi_match(DMI_BOARD_NAME, "8DD0");
+	return dmi_match(DMI_BOARD_NAME, "8C2F");
 }
 
 static int hp_wmi_fan_speed_set(struct hp_wmi_hwmon_priv *priv,

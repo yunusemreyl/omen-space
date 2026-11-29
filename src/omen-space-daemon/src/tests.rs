@@ -496,6 +496,7 @@ mod tests {
             "Board 8C2F must appear in verified_boards"
         );
         assert_eq!(board["supports_gpu_power_boost"].as_bool(), Some(true));
+        assert_eq!(board["prefer_ec_auto_fan"].as_bool(), Some(true));
         assert_eq!(board["fan_zone_count"].as_u64(), Some(2));
         assert_eq!(board["has_mux_switch"].as_bool(), Some(false));
     }
