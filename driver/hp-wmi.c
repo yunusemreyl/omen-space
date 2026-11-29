@@ -490,6 +490,18 @@ static const struct dmi_system_id victus_s_thermal_profile_boards[] __initconst 
 		.matches    = {DMI_MATCH(DMI_BOARD_NAME, "8D07")},
 		.driver_data = (void *)&omen_v1_unknown_ec_thermal_params,
 	},
+	{
+		/*
+		 * 8C2F: Victus by HP Gaming Laptop 15-fb2xxx (AMD Ryzen + RTX 4050).
+		 * BIOS F.10 reports ThermalPolicyVersion = V0 (GM28 byte[3] == 0x00)
+		 * and DSDT GM1A/STTR + SSD4 NPCF strictly match 0x01 for Performance
+		 * (0x00 Default, 0x03 Quiet). Use victus_s_thermal_params (0x01/0x00)
+		 * so 0x1A + 0x22 (cTGP/PPAB + Notify(NPCF, 0xC0)) and gpu_tgp/gpu_ppab
+		 * sysfs work cleanly.
+		 */
+		.matches    = {DMI_MATCH(DMI_BOARD_NAME, "8C2F")},
+		.driver_data = (void *)&victus_s_thermal_params,
+	},
 	{},
 };
 
@@ -1135,6 +1147,16 @@ static int hp_wmi_fan_speed_max_set(int enabled)
 	return enabled;
 }
 
+/*
+ * On Victus 15-fb2xxx (8C2F), writing 0x00 to WMI 0x2E stops the fans while
+ * user-defined mode is active; writing 0xFF immediately hands fan control back
+ * to the EC's built-in curve.
+ */
+static bool is_victus_s_ff_auto_fan_board(void)
+{
+	return dmi_match(DMI_BOARD_NAME, "8C2F");
+}
+
 static int hp_wmi_fan_speed_set(struct hp_wmi_hwmon_priv *priv,
 				u16 cpu_rpm, u16 gpu_rpm)
 {
@@ -1144,6 +1166,13 @@ static int hp_wmi_fan_speed_set(struct hp_wmi_hwmon_priv *priv,
 	/* BIOS expects values in units of 100 RPM */
 	fan_speed[CPU_FAN] = (u8)(cpu_rpm / 100);
 	fan_speed[GPU_FAN] = (u8)(gpu_rpm / 100);
+
+	if (is_victus_s_ff_auto_fan_board()) {
+		if (fan_speed[CPU_FAN] == HP_FAN_SPEED_AUTOMATIC)
+			fan_speed[CPU_FAN] = 0xFF;
+		if (fan_speed[GPU_FAN] == HP_FAN_SPEED_AUTOMATIC)
+			fan_speed[GPU_FAN] = 0xFF;
+	}
 
 	ret = hp_wmi_get_fan_count_userdefine_trigger();
 	if (ret < 0)
@@ -1204,7 +1233,12 @@ static int hp_wmi_fan_speed_reset(struct hp_wmi_hwmon_priv *priv)
 	 * 0x2E RPM target latched (#311). Instead, re-apply the thermal profile mode
 	 * directly and let keep_alive_dwork wait before resuming periodic keepalives.
 	 */
-	if (leaving_max && is_victus_s_thermal_profile()) {
+	if (is_victus_s_ff_auto_fan_board() && priv->uses_victus_s_fan_commands) {
+		u8 fan_speed[2] = { 0xFF, 0xFF };
+
+		hp_wmi_perform_query(HPWMI_VICTUS_S_FAN_SPEED_SET_QUERY,
+				     HPWMI_GM, &fan_speed, sizeof(fan_speed), 0);
+	} else if (leaving_max && is_victus_s_thermal_profile()) {
 		u8 low_rpm = max_t(u8, priv->min_rpm, 12);
 		u8 fan_speed[2] = { low_rpm, low_rpm };
 
@@ -3903,25 +3937,50 @@ static int hp_wmi_setup_fan_settings(struct hp_wmi_hwmon_priv *priv)
 				   &fan_data, 4, sizeof(fan_data));
 	if (ret == 0) {
 		fan_table = (struct victus_s_fan_table *)fan_data;
-		if (fan_table->header.num_fans > 0 &&
-		    sizeof(struct victus_s_fan_table_header) +
-		    sizeof(struct victus_s_fan_table_entry) *
-		    fan_table->header.num_fans <= sizeof(fan_data)) {
-			
-			min_rpm = fan_table->entries[0].cpu_rpm;
-			max_rpm = fan_table->entries[fan_table->header.num_fans - 1].cpu_rpm;
+		if (fan_table->header.num_fans > 0) {
+			size_t header_size = sizeof(struct victus_s_fan_table_header);
+			size_t entry_size = sizeof(struct victus_s_fan_table_entry);
+			size_t num_entries = (sizeof(fan_data) - header_size) / entry_size;
+			size_t i;
+			u8 max_gpu_rpm = 0;
 
-			/* Workaround for buggy WMI firmware on boards like 8BBE which return max_rpm=18 (1800 RPM) */
+			min_rpm = U8_MAX;
+			max_rpm = 0;
+
+			/*
+			 * On boards such as 8C2F and 8BBE, header.num_fans holds the
+			 * physical fan count (2) rather than the row count (12).
+			 * Scan rows until the all-zero terminator, matching upstream
+			 * Linux hp-wmi.
+			 */
+			for (i = 0; i < num_entries; i++) {
+				u8 e_cpu = fan_table->entries[i].cpu_rpm;
+				u8 e_gpu = fan_table->entries[i].gpu_rpm;
+				u8 e_db  = fan_table->entries[i].noise_db;
+
+				if (e_cpu == 0 && e_gpu == 0 && e_db == 0)
+					break;
+				if (e_cpu < min_rpm)
+					min_rpm = e_cpu;
+				if (e_cpu > max_rpm)
+					max_rpm = e_cpu;
+				if (e_gpu > max_gpu_rpm)
+					max_gpu_rpm = e_gpu;
+			}
+
+			if (min_rpm == U8_MAX)
+				min_rpm = 0;
+
 			if (max_rpm >= 30) {
-				gpu_delta = (fan_table->entries[0].gpu_rpm > fan_table->entries[0].cpu_rpm)
-					    ? fan_table->entries[0].gpu_rpm - fan_table->entries[0].cpu_rpm
+				gpu_delta = (max_gpu_rpm > max_rpm)
+					    ? (max_gpu_rpm - max_rpm)
 					    : 0;
-				
+
 				priv->min_rpm = min_rpm;
 				priv->max_rpm = max_rpm;
 				priv->gpu_delta = gpu_delta;
-				priv->max_rpms[0] = max_rpm * 100;
-				priv->max_rpms[1] = (max_rpm + gpu_delta) * 100;
+				priv->max_rpms[0] = (u16)max_rpm * 100;
+				priv->max_rpms[1] = (u16)(max_gpu_rpm ? max_gpu_rpm : max_rpm) * 100;
 				priv->target_rpms[0] = 0;
 				priv->target_rpms[1] = 0;
 				priv->prev_mode      = -1;
@@ -4176,6 +4235,10 @@ static const struct dmi_system_id broken_omen_hpc_guid_boards[] __initconst = {
 	{
 		/* 8D07: Victus by HP Gaming Laptop 15-fb2xxx (#399, #402) */
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8D07") },
+	},
+	{
+		/* 8C2F: Victus by HP Gaming Laptop 15-fb2xxx (WMBA/WMBX is BIOS Setup, not HWMC) */
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8C2F") },
 	},
 	{}
 };
