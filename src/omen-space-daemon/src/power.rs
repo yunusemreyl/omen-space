@@ -210,7 +210,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-struct PowerConfig {
+pub(crate) struct PowerConfig {
     power_profile: String,
     app_profiles_enabled: bool,
     app_profiles: HashMap<String, serde_json::Value>,
@@ -251,6 +251,20 @@ impl PowerConfig {
         } else {
             Self::default()
         }
+    }
+
+    /// Settings backup: parse an imported `power.json` section strictly (every
+    /// field this version needs must be present) and normalise the profile name.
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mut cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        cfg.power_profile = PowerService::normalize_profile(&cfg.power_profile);
+        serde_json::to_value(cfg).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn default_backup_section() -> serde_json::Value {
+        serde_json::to_value(Self::default()).unwrap_or_default()
     }
 
     fn save_to(&self, path: &Path) {

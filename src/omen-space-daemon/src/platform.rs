@@ -40,7 +40,7 @@ fn default_100() -> u32 {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(default)]
-struct PlatformConfig {
+pub(crate) struct PlatformConfig {
     prtsc_fix: bool,
     f1_fix: bool,
     #[serde(default = "default_100")]
@@ -67,6 +67,14 @@ impl Default for PlatformConfig {
 }
 
 impl PlatformConfig {
+    /// Settings backup: parse an imported `platform.json` section.
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        serde_json::to_value(cfg).map_err(|e| e.to_string())
+    }
+
     fn load() -> Self {
         if let Ok(data) = std::fs::read_to_string(CONFIG_PATH) {
             serde_json::from_str(&data).unwrap_or_default()

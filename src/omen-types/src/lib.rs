@@ -3,6 +3,7 @@ use zbus::proxy;
 
 pub mod hotkey;
 pub mod i18n;
+pub mod settings_backup;
 
 /// Sampling availability is distinct from PCI runtime power state.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +311,20 @@ pub trait Platform {
     async fn ping(&self) -> zbus::Result<String>;
     #[zbus(signal)]
     fn macro_key_pressed(&self, key_name: &str) -> zbus::Result<()>;
+}
+
+// ── Settings Backup Proxy ─────────────────────────────────────────────────────
+#[proxy(
+    interface = "org.hp.omen.Settings",
+    default_service = "org.hp.omen",
+    default_path = "/org/hp/omen/Settings"
+)]
+pub trait Settings {
+    /// The daemon's settings as a JSON bundle (see `settings_backup`).
+    async fn export_settings(&self) -> zbus::Result<String>;
+    /// Validate and apply a bundle, then restart the daemon. Returns a JSON report.
+    async fn import_settings(&self, bundle: &str, include_tuning: bool) -> zbus::Result<String>;
+    async fn ping(&self) -> zbus::Result<String>;
 }
 
 // ── Mux Service Proxy ────────────────────────────────────────────────────────

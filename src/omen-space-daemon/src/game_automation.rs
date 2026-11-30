@@ -69,6 +69,25 @@ pub(crate) fn restore_plan(
     }
 }
 
+/// Settings backup: parse an imported `app_profiles.json` section (a list of
+/// profiles). Names must be non-empty and unique, as the daemon keys them by name.
+pub(crate) fn validate_backup_section(
+    value: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let profiles: Vec<AppProfile> = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    for p in &profiles {
+        let name = p.process_name.trim();
+        if name.is_empty() {
+            return Err("an App Profile has an empty process name".to_string());
+        }
+        if !seen.insert(name.to_string()) {
+            return Err(format!("duplicate App Profile '{}'", name));
+        }
+    }
+    serde_json::to_value(profiles).map_err(|e| e.to_string())
+}
+
 pub(crate) fn load_profiles_from_paths(
     primary: &Path,
     legacy: &Path,

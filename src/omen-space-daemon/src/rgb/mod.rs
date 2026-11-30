@@ -73,7 +73,7 @@ async fn write_uleds_level(level: u32) -> bool {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-struct RgbConfig {
+pub(crate) struct RgbConfig {
     mode: String,
     colors: Vec<String>,
     speed: u32,
@@ -147,12 +147,26 @@ impl Default for RgbConfig {
 
 impl RgbConfig {
     fn parse_and_sanitize(data: &str) -> Self {
-        let mut cfg: Self = serde_json::from_str(data).unwrap_or_default();
+        serde_json::from_str::<Self>(data)
+            .unwrap_or_default()
+            .sanitized()
+    }
+
+    /// Settings backup: parse an imported `rgb.json` section and apply the same
+    /// clean-up as loading it from disk.
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        serde_json::to_value(cfg.sanitized()).map_err(|e| e.to_string())
+    }
+
+    fn sanitized(mut self) -> Self {
+        let cfg = &mut self;
         if !VALID_MODES.contains(&cfg.mode.as_str()) {
             cfg.mode = "static".to_string();
         }
-        cfg.colors = cfg
-            .colors
+        cfg.colors = std::mem::take(&mut cfg.colors)
             .into_iter()
             .filter(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit()))
             .take(17)
@@ -160,7 +174,7 @@ impl RgbConfig {
         while cfg.colors.len() < 8 {
             cfg.colors.push("0099ED".to_string());
         }
-        cfg
+        self
     }
 
     fn load() -> Self {
