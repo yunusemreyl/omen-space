@@ -100,6 +100,23 @@ pub(crate) fn match_running_profile(
     None
 }
 
+/// Map an App Profile's stored values to what the switchers accept.
+///
+/// The GUI's "Add Profile" dialog stores display labels (`Eco` / `Balanced` /
+/// `Performance`, `Auto` / `Max` / `Custom`). `FanService::set_mode_internal`
+/// only matches lowercase modes, so `Max` was rejected and the fan never
+/// changed; and `PowerService::normalize_profile` maps unknown names such as
+/// `eco` to balanced. Stored values are left untouched (the GUI shows them as
+/// labels); only what gets applied is translated.
+pub(crate) fn app_profile_targets(profile: &AppProfile) -> (String, String) {
+    let power = match profile.power_profile.trim().to_lowercase().as_str() {
+        "eco" | "power-saver" | "low-power" | "quiet" => "power-saver".to_string(),
+        other => other.to_string(),
+    };
+    let fan = profile.fan_mode.trim().to_lowercase();
+    (power, fan)
+}
+
 impl GameAutomationService {
     pub fn new(power_service: PowerService, fan_service: FanService) -> Self {
         let default_games = load_profiles_from_paths(
@@ -512,18 +529,17 @@ impl GameAutomationService {
                         *this.active_game.lock().await = Some(profile.process_name.clone());
                         *this.last_profile_switch.lock().await = Some(std::time::Instant::now());
 
+                        let (power, fan) = app_profile_targets(&profile);
                         info!(
                             "App Profiles: '{}' launched -> power='{}', fan='{}'",
-                            profile.process_name, profile.power_profile, profile.fan_mode
+                            profile.process_name, power, fan
                         );
-                        let _ = this
-                            .power_service
-                            .set_profile_internal(&profile.power_profile)
-                            .await;
-                        let _ = this
-                            .fan_service
-                            .apply_mode_internal(&profile.fan_mode)
-                            .await;
+                        if !this.power_service.set_profile_internal(&power).await {
+                            warn!("App Profiles: power profile '{}' was not applied", power);
+                        }
+                        if !this.fan_service.apply_mode_internal(&fan).await {
+                            warn!("App Profiles: fan mode '{}' was not applied", fan);
+                        }
                         this.record_applied_state().await;
 
                         DesktopNotifier::send_notification(
@@ -721,6 +737,47 @@ mod tests {
         assert_eq!(
             restore_plan(&prev, None, &st("performance", "max")),
             (Some("balanced".into()), Some("auto".into()))
+        );
+    }
+
+    fn profile(power: &str, fan: &str) -> AppProfile {
+        AppProfile {
+            process_name: "game".into(),
+            power_profile: power.into(),
+            fan_mode: fan.into(),
+        }
+    }
+
+    #[test]
+    fn gui_labels_map_to_values_the_switchers_accept() {
+        // Exactly what the GUI "Add Profile" dialog stores.
+        assert_eq!(
+            app_profile_targets(&profile("Eco", "Auto")),
+            ("power-saver".into(), "auto".into())
+        );
+        assert_eq!(
+            app_profile_targets(&profile("Balanced", "Max")),
+            ("balanced".into(), "max".into())
+        );
+        assert_eq!(
+            app_profile_targets(&profile("Performance", "Custom")),
+            ("performance".into(), "custom".into())
+        );
+    }
+
+    #[test]
+    fn lowercase_and_legacy_values_pass_through() {
+        assert_eq!(
+            app_profile_targets(&profile("performance", "max")),
+            ("performance".into(), "max".into())
+        );
+        assert_eq!(
+            app_profile_targets(&profile("power-saver", "auto")),
+            ("power-saver".into(), "auto".into())
+        );
+        assert_eq!(
+            app_profile_targets(&profile(" Quiet ", " MAX ")),
+            ("power-saver".into(), "max".into())
         );
     }
 }
