@@ -4,6 +4,8 @@ use libadwaita as adw;
 use std::cell::RefCell;
 use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::i18n;
@@ -13,17 +15,46 @@ const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const COMPILED_GIT_SHA: &str = env!("OMEN_GIT_SHA");
 const COMPILED_GIT_SHORT_SHA: &str = env!("OMEN_GIT_SHORT_SHA");
 const REPO_OWNER_NAME: &str = "yunusemreyl/omen-space";
+const UPDATE_CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
-pub(super) struct RemoteUpdateCheck {
-    pub(super) installed_ver: String,
-    pub(super) installed_short: String,
-    pub(super) remote_ver: String,
-    pub(super) remote_short: String,
-    pub(super) commits_ahead: u32,
-    pub(super) update_available: bool,
-    pub(super) changelog: String,
-    pub(super) error: Option<String>,
+pub(crate) struct RemoteUpdateCheck {
+    pub(crate) installed_ver: String,
+    pub(crate) installed_short: String,
+    pub(crate) remote_ver: String,
+    pub(crate) remote_short: String,
+    pub(crate) commits_ahead: u32,
+    pub(crate) update_available: bool,
+    pub(crate) changelog: String,
+    pub(crate) error: Option<String>,
+}
+
+static CACHED_UPDATE_CHECK: Mutex<Option<(Instant, RemoteUpdateCheck)>> = Mutex::new(None);
+
+pub(crate) fn get_cached_update_check() -> Option<RemoteUpdateCheck> {
+    let mut guard = CACHED_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((checked_at, ref check)) = *guard {
+        if checked_at.elapsed() < UPDATE_CACHE_TTL {
+            return Some(check.clone());
+        }
+        *guard = None;
+    }
+    None
+}
+
+pub(crate) fn clear_cached_update_check() {
+    let mut guard = CACHED_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
+
+pub(crate) fn format_update_badge(check: &RemoteUpdateCheck) -> String {
+    if is_newer_semver(&check.installed_ver, &check.remote_ver) {
+        format!("v{}", check.remote_ver.trim_start_matches('v'))
+    } else if check.remote_short != "unknown" && !check.remote_short.is_empty() {
+        format!("#{}", check.remote_short)
+    } else {
+        format!("v{}", check.remote_ver.trim_start_matches('v'))
+    }
 }
 
 pub(super) fn resolve_installed_build() -> (String, String, String) {
@@ -106,7 +137,19 @@ async fn curl_fetch(url: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
-pub(super) async fn check_github_updates_async() -> RemoteUpdateCheck {
+pub(crate) async fn check_github_updates_cached_async() -> RemoteUpdateCheck {
+    if let Some(cached) = get_cached_update_check() {
+        return cached;
+    }
+    let check = check_github_updates_async().await;
+    if check.error.is_none() {
+        let mut guard = CACHED_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((Instant::now(), check.clone()));
+    }
+    check
+}
+
+pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
     let (installed_ver, installed_sha, installed_short) = resolve_installed_build();
 
     let commit_url = format!(
@@ -468,7 +511,11 @@ fn process_log_line(
     adj.set_value(adj.upper() - adj.page_size());
 }
 
-pub(super) fn execute_update(is_updating: Rc<RefCell<bool>>, ui: UpdateUiTargets) {
+pub(super) fn execute_update(
+    is_updating: Rc<RefCell<bool>>,
+    ui: UpdateUiTargets,
+    on_update_state_changed: Option<Rc<dyn Fn(Option<RemoteUpdateCheck>)>>,
+) {
     glib::spawn_future_local(async move {
         let mut cmd_builder = build_pkexec_update_command();
         let mut cmd = match cmd_builder
@@ -579,6 +626,11 @@ pub(super) fn execute_update(is_updating: Rc<RefCell<bool>>, ui: UpdateUiTargets
             ui.update_now_btn.set_visible(false);
             ui.reinstall_btn.set_visible(true);
             ui.restart_app_btn.set_visible(true);
+
+            clear_cached_update_check();
+            if let Some(cb) = &on_update_state_changed {
+                cb(None);
+            }
         } else {
             ui.step_row.set_title(i18n::t("update_failed"));
             ui.step_row.set_subtitle(i18n::t("updater_step_err"));

@@ -8,16 +8,23 @@ use std::process::Stdio;
 use std::rc::Rc;
 
 use crate::i18n;
+pub(crate) use runner::{
+    check_github_updates_async, check_github_updates_cached_async, clear_cached_update_check,
+    format_update_badge, get_cached_update_check, RemoteUpdateCheck,
+};
 use runner::{
-    check_github_updates_async, execute_update, resolve_installed_build, run_driver_repair,
-    run_fwupd_check_async, UpdateUiTargets,
+    execute_update, resolve_installed_build, run_driver_repair, run_fwupd_check_async,
+    UpdateUiTargets,
 };
 
 /* ─────────────────────────────────────────────────────────────
 updater/mod.rs — Overhauled OmenSpace & Firmware Update Center
 ───────────────────────────────────────────────────────────── */
 
-pub fn build_embedded(window: &adw::ApplicationWindow) -> gtk::Box {
+pub(crate) fn build_embedded(
+    window: &adw::ApplicationWindow,
+    on_update_state_changed: Option<Rc<dyn Fn(Option<RemoteUpdateCheck>)>>,
+) -> gtk::Box {
     let page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(16)
@@ -310,124 +317,176 @@ pub fn build_embedded(window: &adw::ApplicationWindow) -> gtk::Box {
     // Shared guard so multiple update/check tasks don't overlap
     let is_updating = Rc::new(RefCell::new(false));
 
-    // Helper closure to run the GitHub check and update UI
-    let run_check: Rc<dyn Fn()> = {
-        let status_row = status_row.clone();
-        let status_icon = status_icon.clone();
-        let check_spinner = check_spinner.clone();
-        let check_btn = check_btn.clone();
-        let reinstall_btn = reinstall_btn.clone();
-        let update_now_btn = update_now_btn.clone();
-        let changelog_expander = changelog_expander.clone();
-        let changelog_label = changelog_label.clone();
-        let version_badge = version_badge.clone();
-        let commit_badge = commit_badge.clone();
-        let is_updating = is_updating.clone();
+    // Helper closure to apply an update check result to UI and notify caller
+    let apply_check_result: Rc<dyn Fn(RemoteUpdateCheck)> = {
+        let status_row = status_row.downgrade();
+        let status_icon = status_icon.downgrade();
+        let check_spinner = check_spinner.downgrade();
+        let check_btn = check_btn.downgrade();
+        let reinstall_btn = reinstall_btn.downgrade();
+        let update_now_btn = update_now_btn.downgrade();
+        let changelog_expander = changelog_expander.downgrade();
+        let changelog_label = changelog_label.downgrade();
+        let version_badge = version_badge.downgrade();
+        let commit_badge = commit_badge.downgrade();
+        let on_update_state_changed = on_update_state_changed.clone();
 
-        Rc::new(move || {
+        Rc::new(move |res: RemoteUpdateCheck| {
+            let Some(status_row_c) = status_row.upgrade() else {
+                return;
+            };
+            let Some(status_icon_c) = status_icon.upgrade() else {
+                return;
+            };
+            let Some(check_spinner_c) = check_spinner.upgrade() else {
+                return;
+            };
+            let Some(check_btn_c) = check_btn.upgrade() else {
+                return;
+            };
+            let Some(reinstall_btn_c) = reinstall_btn.upgrade() else {
+                return;
+            };
+            let Some(update_now_btn_c) = update_now_btn.upgrade() else {
+                return;
+            };
+            let Some(changelog_expander_c) = changelog_expander.upgrade() else {
+                return;
+            };
+            let Some(changelog_label_c) = changelog_label.upgrade() else {
+                return;
+            };
+            let Some(version_badge_c) = version_badge.upgrade() else {
+                return;
+            };
+            let Some(commit_badge_c) = commit_badge.upgrade() else {
+                return;
+            };
+
+            check_spinner_c.set_spinning(false);
+            check_spinner_c.set_visible(false);
+            check_btn_c.set_sensitive(true);
+
+            version_badge_c.set_label(&format!("v{}", res.installed_ver));
+            if res.installed_short != "unknown" {
+                commit_badge_c.set_label(&format!("#{}", res.installed_short));
+            }
+
+            if let Some(cb) = &on_update_state_changed {
+                cb(Some(res.clone()));
+            }
+
+            if let Some(err) = res.error {
+                status_icon_c.set_icon_name(Some("dialog-warning-symbolic"));
+                status_row_c.set_title(i18n::t("update_failed"));
+                status_row_c.set_subtitle(&err);
+                reinstall_btn_c.set_visible(true);
+                update_now_btn_c.set_visible(false);
+                return;
+            }
+
+            if res.update_available {
+                status_icon_c.set_icon_name(Some("software-update-available-symbolic"));
+                let title = if res.commits_ahead > 0 {
+                    format!(
+                        "{} (v{} • #{} — {} {})",
+                        i18n::t("updater_available_title"),
+                        res.remote_ver,
+                        res.remote_short,
+                        res.commits_ahead,
+                        i18n::t("updater_commits_ahead")
+                    )
+                } else {
+                    format!(
+                        "{} (v{} ➔ v{})",
+                        i18n::t("updater_available_title"),
+                        res.installed_ver,
+                        res.remote_ver
+                    )
+                };
+                status_row_c.set_title(&title);
+                status_row_c.set_subtitle(i18n::t("updater_available_sub"));
+                update_now_btn_c.set_visible(true);
+                reinstall_btn_c.set_visible(false);
+
+                let (iv, is, rv, rs) = (
+                    &res.installed_ver,
+                    &res.installed_short,
+                    &res.remote_ver,
+                    &res.remote_short,
+                );
+                changelog_label_c.set_label(&res.changelog);
+                changelog_expander_c.set_subtitle(&format!("v{iv} (#{is}) ➔ v{rv} (#{rs})"));
+                changelog_expander_c.set_visible(true);
+                changelog_expander_c.set_expanded(true);
+            } else {
+                status_icon_c.set_icon_name(Some("object-select-symbolic"));
+                status_row_c.set_title(i18n::t("updater_up_to_date_title"));
+                status_row_c.set_subtitle(&format!(
+                    "{} (v{} • #{})",
+                    i18n::t("updater_up_to_date_sub"),
+                    res.installed_ver,
+                    res.remote_short
+                ));
+                update_now_btn_c.set_visible(false);
+                reinstall_btn_c.set_visible(true);
+
+                if !res.changelog.is_empty() {
+                    let sub = format!("v{} • #{}", res.installed_ver, res.remote_short);
+                    changelog_label_c.set_label(&res.changelog);
+                    changelog_expander_c.set_subtitle(&sub);
+                    changelog_expander_c.set_visible(true);
+                    changelog_expander_c.set_expanded(false);
+                }
+            }
+        })
+    };
+
+    // Helper closure to run the GitHub check and update UI
+    let run_check: Rc<dyn Fn(bool)> = {
+        let status_row = status_row.downgrade();
+        let status_icon = status_icon.downgrade();
+        let check_spinner = check_spinner.downgrade();
+        let check_btn = check_btn.downgrade();
+        let is_updating = is_updating.clone();
+        let apply_check_result = apply_check_result.clone();
+
+        Rc::new(move |force_refresh: bool| {
             if *is_updating.borrow() {
                 return;
             }
-            check_spinner.set_visible(true);
-            check_spinner.set_spinning(true);
-            check_btn.set_sensitive(false);
-            status_row.set_title(i18n::t("checking_updates_title"));
-            status_row.set_subtitle(i18n::t("updater_checking_sub"));
-            status_icon.set_icon_name(Some("emblem-synchronizing-symbolic"));
+            if force_refresh {
+                clear_cached_update_check();
+            } else if let Some(cached) = get_cached_update_check() {
+                apply_check_result(cached);
+                return;
+            }
 
-            let status_row_c = status_row.clone();
-            let status_icon_c = status_icon.clone();
-            let check_spinner_c = check_spinner.clone();
-            let check_btn_c = check_btn.clone();
-            let reinstall_btn_c = reinstall_btn.clone();
-            let update_now_btn_c = update_now_btn.clone();
-            let changelog_expander_c = changelog_expander.clone();
-            let changelog_label_c = changelog_label.clone();
-            let version_badge_c = version_badge.clone();
-            let commit_badge_c = commit_badge.clone();
+            if let Some(spinner) = check_spinner.upgrade() {
+                spinner.set_visible(true);
+                spinner.set_spinning(true);
+            }
+            if let Some(btn) = check_btn.upgrade() {
+                btn.set_sensitive(false);
+            }
+            if let Some(row) = status_row.upgrade() {
+                row.set_title(i18n::t("checking_updates_title"));
+                row.set_subtitle(i18n::t("updater_checking_sub"));
+            }
+            if let Some(icon) = status_icon.upgrade() {
+                icon.set_icon_name(Some("emblem-synchronizing-symbolic"));
+            }
 
+            let apply_c = apply_check_result.clone();
             glib::spawn_future_local(async move {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 crate::daemon_client::get_runtime().spawn(async move {
-                    let res = check_github_updates_async().await;
+                    let res = check_github_updates_cached_async().await;
                     let _ = tx.send(res);
                 });
 
                 if let Ok(res) = rx.await {
-                    check_spinner_c.set_spinning(false);
-                    check_spinner_c.set_visible(false);
-                    check_btn_c.set_sensitive(true);
-
-                    version_badge_c.set_label(&format!("v{}", res.installed_ver));
-                    if res.installed_short != "unknown" {
-                        commit_badge_c.set_label(&format!("#{}", res.installed_short));
-                    }
-
-                    if let Some(err) = res.error {
-                        status_icon_c.set_icon_name(Some("dialog-warning-symbolic"));
-                        status_row_c.set_title(i18n::t("update_failed"));
-                        status_row_c.set_subtitle(&err);
-                        reinstall_btn_c.set_visible(true);
-                        update_now_btn_c.set_visible(false);
-                        return;
-                    }
-
-                    if res.update_available {
-                        status_icon_c.set_icon_name(Some("software-update-available-symbolic"));
-                        let title = if res.commits_ahead > 0 {
-                            format!(
-                                "{} (v{} • #{} — {} {})",
-                                i18n::t("updater_available_title"),
-                                res.remote_ver,
-                                res.remote_short,
-                                res.commits_ahead,
-                                i18n::t("updater_commits_ahead")
-                            )
-                        } else {
-                            format!(
-                                "{} (v{} ➔ v{})",
-                                i18n::t("updater_available_title"),
-                                res.installed_ver,
-                                res.remote_ver
-                            )
-                        };
-                        status_row_c.set_title(&title);
-                        status_row_c.set_subtitle(i18n::t("updater_available_sub"));
-                        update_now_btn_c.set_visible(true);
-                        reinstall_btn_c.set_visible(false);
-
-                        changelog_label_c.set_label(&res.changelog);
-                        changelog_expander_c.set_subtitle(&format!(
-                            "v{} (#{}) ➔ v{} (#{})",
-                            res.installed_ver,
-                            res.installed_short,
-                            res.remote_ver,
-                            res.remote_short
-                        ));
-                        changelog_expander_c.set_visible(true);
-                        changelog_expander_c.set_expanded(true);
-                    } else {
-                        status_icon_c.set_icon_name(Some("object-select-symbolic"));
-                        status_row_c.set_title(i18n::t("updater_up_to_date_title"));
-                        status_row_c.set_subtitle(&format!(
-                            "{} (v{} • #{})",
-                            i18n::t("updater_up_to_date_sub"),
-                            res.installed_ver,
-                            res.remote_short
-                        ));
-                        update_now_btn_c.set_visible(false);
-                        reinstall_btn_c.set_visible(true);
-
-                        if !res.changelog.is_empty() {
-                            changelog_label_c.set_label(&res.changelog);
-                            changelog_expander_c.set_subtitle(&format!(
-                                "v{} • #{}",
-                                res.installed_ver, res.remote_short
-                            ));
-                            changelog_expander_c.set_visible(true);
-                            changelog_expander_c.set_expanded(false);
-                        }
-                    }
+                    apply_c(res);
                 }
             });
         })
@@ -436,56 +495,128 @@ pub fn build_embedded(window: &adw::ApplicationWindow) -> gtk::Box {
     // Helper closure to execute the update via pkexec + setup.sh
     let run_update: Rc<dyn Fn()> = {
         let is_updating = is_updating.clone();
-        let progress_group = progress_group.clone();
-        let progress_card = progress_card.clone();
-        let ui = UpdateUiTargets {
-            step_row,
-            step_spinner,
-            step_pct_lbl,
-            pbar,
-            term_expander,
-            log_buffer,
-            log_scroll,
-            check_btn: check_btn.clone(),
-            reinstall_btn: reinstall_btn.clone(),
-            update_now_btn: update_now_btn.clone(),
-            retry_btn: retry_btn.clone(),
-            restart_app_btn,
-            version_badge,
-            commit_badge,
-            status_row,
-            status_icon,
-        };
+        let progress_group = progress_group.downgrade();
+        let progress_card = progress_card.downgrade();
+        let step_row = step_row.downgrade();
+        let step_spinner = step_spinner.downgrade();
+        let step_pct_lbl = step_pct_lbl.downgrade();
+        let pbar = pbar.downgrade();
+        let term_expander = term_expander.downgrade();
+        let log_buffer = log_buffer.downgrade();
+        let log_scroll = log_scroll.downgrade();
+        let check_btn = check_btn.downgrade();
+        let reinstall_btn = reinstall_btn.downgrade();
+        let update_now_btn = update_now_btn.downgrade();
+        let retry_btn = retry_btn.downgrade();
+        let restart_app_btn = restart_app_btn.downgrade();
+        let version_badge = version_badge.downgrade();
+        let commit_badge = commit_badge.downgrade();
+        let status_row = status_row.downgrade();
+        let status_icon = status_icon.downgrade();
+        let on_update_state_changed = on_update_state_changed.clone();
 
         Rc::new(move || {
             if *is_updating.borrow() {
                 return;
             }
+            let Some(progress_group) = progress_group.upgrade() else {
+                return;
+            };
+            let Some(progress_card) = progress_card.upgrade() else {
+                return;
+            };
+            let Some(step_row) = step_row.upgrade() else {
+                return;
+            };
+            let Some(step_spinner) = step_spinner.upgrade() else {
+                return;
+            };
+            let Some(step_pct_lbl) = step_pct_lbl.upgrade() else {
+                return;
+            };
+            let Some(pbar) = pbar.upgrade() else {
+                return;
+            };
+            let Some(term_expander) = term_expander.upgrade() else {
+                return;
+            };
+            let Some(log_buffer) = log_buffer.upgrade() else {
+                return;
+            };
+            let Some(log_scroll) = log_scroll.upgrade() else {
+                return;
+            };
+            let Some(check_btn) = check_btn.upgrade() else {
+                return;
+            };
+            let Some(reinstall_btn) = reinstall_btn.upgrade() else {
+                return;
+            };
+            let Some(update_now_btn) = update_now_btn.upgrade() else {
+                return;
+            };
+            let Some(retry_btn) = retry_btn.upgrade() else {
+                return;
+            };
+            let Some(restart_app_btn) = restart_app_btn.upgrade() else {
+                return;
+            };
+            let Some(version_badge) = version_badge.upgrade() else {
+                return;
+            };
+            let Some(commit_badge) = commit_badge.upgrade() else {
+                return;
+            };
+            let Some(status_row) = status_row.upgrade() else {
+                return;
+            };
+            let Some(status_icon) = status_icon.upgrade() else {
+                return;
+            };
+
             *is_updating.borrow_mut() = true;
 
-            ui.check_btn.set_sensitive(false);
-            ui.reinstall_btn.set_sensitive(false);
-            ui.update_now_btn.set_sensitive(false);
-            ui.retry_btn.set_visible(false);
-            ui.restart_app_btn.set_visible(false);
+            check_btn.set_sensitive(false);
+            reinstall_btn.set_sensitive(false);
+            update_now_btn.set_sensitive(false);
+            retry_btn.set_visible(false);
+            restart_app_btn.set_visible(false);
 
-            ui.log_buffer.set_text("");
+            log_buffer.set_text("");
             progress_group.set_visible(true);
             progress_card.set_visible(true);
-            ui.step_spinner.set_spinning(true);
-            ui.step_row.set_title(i18n::t("updating"));
-            ui.step_row.set_subtitle(i18n::t("updater_step_1"));
-            ui.step_pct_lbl.set_label("5%");
-            ui.pbar.set_fraction(0.05);
+            step_spinner.set_spinning(true);
+            step_row.set_title(i18n::t("updating"));
+            step_row.set_subtitle(i18n::t("updater_step_1"));
+            step_pct_lbl.set_label("5%");
+            pbar.set_fraction(0.05);
 
-            execute_update(is_updating.clone(), ui.clone());
+            let ui = UpdateUiTargets {
+                step_row,
+                step_spinner,
+                step_pct_lbl,
+                pbar,
+                term_expander,
+                log_buffer,
+                log_scroll,
+                check_btn,
+                reinstall_btn,
+                update_now_btn,
+                retry_btn,
+                restart_app_btn,
+                version_badge,
+                commit_badge,
+                status_row,
+                status_icon,
+            };
+            execute_update(is_updating.clone(), ui, on_update_state_changed.clone());
         })
     };
 
     // Wire buttons
     {
         let rc = run_check.clone();
-        check_btn.connect_clicked(move |_| rc());
+        check_btn.connect_clicked(move |_| rc(true));
     }
     {
         let ru = run_update.clone();
@@ -500,11 +631,13 @@ pub fn build_embedded(window: &adw::ApplicationWindow) -> gtk::Box {
         retry_btn.connect_clicked(move |_| ru());
     }
 
-    // Trigger initial non-blocking update check automatically
-    {
+    // Reuse cached check immediately if present; otherwise run non-blocking check
+    if let Some(cached) = get_cached_update_check() {
+        apply_check_result(cached);
+    } else {
         let rc = run_check.clone();
         glib::idle_add_local_once(move || {
-            rc();
+            rc(false);
         });
     }
 
@@ -693,8 +826,22 @@ fn show_firmware_update_modal(window: &adw::ApplicationWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::runner::strip_ansi_codes;
+    use super::format_update_badge;
+    use super::runner::{RemoteUpdateCheck, strip_ansi_codes};
     use omen_types::is_newer_semver;
+
+    fn make_check(installed_ver: &str, remote_ver: &str, remote_short: &str) -> RemoteUpdateCheck {
+        RemoteUpdateCheck {
+            installed_ver: installed_ver.to_string(),
+            installed_short: "1111111".to_string(),
+            remote_ver: remote_ver.to_string(),
+            remote_short: remote_short.to_string(),
+            commits_ahead: 1,
+            update_available: true,
+            changelog: String::new(),
+            error: None,
+        }
+    }
 
     #[test]
     fn test_strip_ansi_codes() {
@@ -707,5 +854,29 @@ mod tests {
         assert!(is_newer_semver("2.1.7", "2.1.8"));
         assert!(!is_newer_semver("2.1.8", "2.1.7"));
         assert!(!is_newer_semver("2.1.8", "2.1.8"));
+    }
+
+    #[test]
+    fn test_format_update_badge_prefers_newer_semver() {
+        let check = make_check("2.6.2", "v2.6.3", "abc1234");
+        assert_eq!(format_update_badge(&check), "v2.6.3");
+
+        let check_no_v = make_check("2.6.2", "2.7.0", "def5678");
+        assert_eq!(format_update_badge(&check_no_v), "v2.7.0");
+    }
+
+    #[test]
+    fn test_format_update_badge_uses_short_sha_when_same_semver() {
+        let check = make_check("2.6.2", "2.6.2", "abc1234");
+        assert_eq!(format_update_badge(&check), "#abc1234");
+    }
+
+    #[test]
+    fn test_format_update_badge_falls_back_to_version_when_sha_unknown() {
+        let check = make_check("2.6.2", "2.6.2", "unknown");
+        assert_eq!(format_update_badge(&check), "v2.6.2");
+
+        let check_v = make_check("2.6.2", "v2.6.2", "");
+        assert_eq!(format_update_badge(&check_v), "v2.6.2");
     }
 }

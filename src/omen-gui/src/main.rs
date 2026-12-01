@@ -359,9 +359,11 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     let scroll_rgb = wrap_scrollable(&page_rgb);
 
     // Setup dynamic on_lang_changed callback that re-renders the UI instantly
-    let win_clone = window.clone();
+    let win_weak = window.downgrade();
     let on_lang_changed = Rc::new(move || {
-        render_ui(&win_clone, "settings");
+        if let Some(win) = win_weak.upgrade() {
+            render_ui(&win, "settings");
+        }
     });
 
     // Normalize legacy updater/debug target routes into Settings hub sub-tabs
@@ -370,6 +372,91 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
         "debug" => ("settings", "debug"),
         other => (other, "general"),
     };
+
+    // Sidebar update notification (hidden until a check reports an available update)
+    let update_icon = gtk::Image::builder()
+        .icon_name("software-update-available-symbolic")
+        .pixel_size(18)
+        .valign(gtk::Align::Center)
+        .css_classes(["os-sidebar-update-icon"])
+        .build();
+    let update_title = gtk::Label::builder()
+        .label(i18n::t("sidebar_update_available"))
+        .halign(gtk::Align::Start)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["os-sidebar-update-title"])
+        .build();
+    let update_ver_label = gtk::Label::builder()
+        .halign(gtk::Align::Start)
+        .xalign(0.0)
+        .css_classes(["os-sidebar-update-ver", "os-mono"])
+        .build();
+    let update_text_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_start(12)
+        .valign(gtk::Align::Center)
+        .build();
+    update_text_box.append(&update_title);
+    update_text_box.append(&update_ver_label);
+
+    let update_text_revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideRight)
+        .reveal_child(true)
+        .transition_duration(250)
+        .child(&update_text_box)
+        .build();
+
+    let update_btn_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(0)
+        .valign(gtk::Align::Center)
+        .build();
+    update_btn_box.append(&update_icon);
+    update_btn_box.append(&update_text_revealer);
+
+    let update_btn = gtk::Button::builder()
+        .has_frame(false)
+        .css_classes(["os-sidebar-update-btn"])
+        .child(&update_btn_box)
+        .build();
+
+    let update_revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .reveal_child(false)
+        .transition_duration(200)
+        .child(&update_btn)
+        .build();
+
+    let apply_sidebar_update: Rc<dyn Fn(Option<updater::RemoteUpdateCheck>)> = {
+        let revealer_w = update_revealer.downgrade();
+        let btn_w = update_btn.downgrade();
+        let ver_w = update_ver_label.downgrade();
+        Rc::new(move |check_opt: Option<updater::RemoteUpdateCheck>| {
+            let Some(revealer) = revealer_w.upgrade() else {
+                return;
+            };
+            let Some(btn) = btn_w.upgrade() else {
+                return;
+            };
+            let Some(ver_lbl) = ver_w.upgrade() else {
+                return;
+            };
+            if let Some(check) = check_opt.filter(|c| c.error.is_none() && c.update_available) {
+                let badge = updater::format_update_badge(check);
+                let tip = format!("{} ({})", i18n::t("sidebar_update_available"), badge);
+                ver_lbl.set_label(&badge);
+                btn.set_tooltip_text(Some(&tip));
+                revealer.set_reveal_child(true);
+            } else {
+                btn.set_tooltip_text(None);
+                revealer.set_reveal_child(false);
+            }
+        })
+    };
+
+    let settings_tab_switcher: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
 
     // Secondary pages are built lazily on first selection to cut GUI startup latency (#384).
     let make_lazy_container = || {
@@ -391,29 +478,41 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
         Rc::new(RefCell::new(HashMap::new()));
     {
         let mut map = lazy_pages.borrow_mut();
-        let win_s = window.clone();
+        let win_s = window.downgrade();
+        let on_update_state_changed = apply_sidebar_update.clone();
+        let tab_switcher_c = settings_tab_switcher.clone();
         map.insert(
             "settings",
             (
                 page_settings.clone(),
                 Box::new(move || {
-                    settings::build_page(
+                    let Some(win_s) = win_s.upgrade() else {
+                        return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
+                    };
+                    let (widget, switch_tab) = settings::build_page(
                         &win_s,
                         Some(on_lang_changed),
                         lb_group_opt,
                         lb_preview_group_opt,
                         initial_settings_tab,
-                    )
-                    .upcast()
+                        Some(on_update_state_changed),
+                    );
+                    *tab_switcher_c.borrow_mut() = Some(switch_tab);
+                    widget.upcast()
                 }),
             ),
         );
-        let win_a = window.clone();
+        let win_a = window.downgrade();
         map.insert(
             "appprof",
             (
                 page_app_profiles.clone(),
-                Box::new(move || appprofiles::build_page(&win_a).upcast()),
+                Box::new(move || {
+                    let Some(win_a) = win_a.upgrade() else {
+                        return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
+                    };
+                    appprofiles::build_page(&win_a).upcast()
+                }),
             ),
         );
     }
@@ -427,7 +526,7 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     stack.add_named(&scroll_settings, Some("settings"));
 
     let ensure_page: Rc<dyn Fn(&str)> = {
-        let stack_c = stack.clone();
+        let stack_w = stack.downgrade();
         let lazy_c = lazy_pages.clone();
         Rc::new(move |page_name: &str| {
             let entry = lazy_c.borrow_mut().remove(page_name);
@@ -435,7 +534,9 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
                 let widget = builder();
                 container.append(&widget);
             }
-            stack_c.set_visible_child_name(page_name);
+            if let Some(st) = stack_w.upgrade() {
+                st.set_visible_child_name(page_name);
+            }
         })
     };
 
@@ -502,12 +603,14 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
             .transition_duration(250)
             .child(&label)
             .build();
-        sidebar_labels.push(revealer.clone());
+        sidebar_labels.push(revealer.downgrade());
         box_.append(&revealer);
         row.set_child(Some(&box_));
         row.set_widget_name(page_name);
         sidebar_list.append(&row);
     }
+
+    sidebar_labels.push(update_text_revealer.downgrade());
 
     let bottom_list = gtk::ListBox::builder()
         .css_classes(["navigation-sidebar"])
@@ -539,7 +642,7 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
         .transition_duration(250)
         .child(&settings_label)
         .build();
-    sidebar_labels.push(s_revealer.clone());
+    sidebar_labels.push(s_revealer.downgrade());
     s_box.append(&s_revealer);
     settings_row.set_child(Some(&s_box));
     settings_row.set_widget_name("settings");
@@ -567,24 +670,49 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     }
 
     let ensure_side = ensure_page.clone();
-    let bottom_list_clone = bottom_list.clone();
+    let bottom_list_w = bottom_list.downgrade();
     sidebar_list.connect_row_selected(move |_list, row_opt| {
         if let Some(row) = row_opt {
-            bottom_list_clone.unselect_all(); // Mutual exclusion
+            if let Some(bl) = bottom_list_w.upgrade() {
+                bl.unselect_all(); // Mutual exclusion
+            }
             let page_name = row.widget_name().to_string();
             ensure_side(&page_name);
         }
     });
 
     let ensure_bottom = ensure_page.clone();
-    let sidebar_list_clone2 = sidebar_list.clone();
+    let sidebar_list_w = sidebar_list.downgrade();
     bottom_list.connect_row_selected(move |_list, row_opt| {
         if let Some(row) = row_opt {
-            sidebar_list_clone2.unselect_all(); // Mutual exclusion
+            if let Some(sl) = sidebar_list_w.upgrade() {
+                sl.unselect_all(); // Mutual exclusion
+            }
             let page_name = row.widget_name().to_string();
             ensure_bottom(&page_name);
         }
     });
+
+    {
+        let ensure_upd = ensure_page.clone();
+        let sidebar_list_w = sidebar_list.downgrade();
+        let bottom_list_w = bottom_list.downgrade();
+        let settings_row_w = settings_row.downgrade();
+        let tab_switcher_c = settings_tab_switcher.clone();
+        update_btn.connect_clicked(move |_| {
+            ensure_upd("settings");
+            if let Some(sl) = sidebar_list_w.upgrade() {
+                sl.unselect_all();
+            }
+            if let (Some(bl), Some(sr)) = (bottom_list_w.upgrade(), settings_row_w.upgrade()) {
+                bl.select_row(Some(&sr));
+            }
+            let switcher = tab_switcher_c.borrow().clone();
+            if let Some(switch_tab) = switcher {
+                switch_tab("updates");
+            }
+        });
+    }
 
     let header_logo_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -619,6 +747,7 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
 
     let spacer = gtk::Box::builder().vexpand(true).build();
     sidebar_box.append(&spacer);
+    sidebar_box.append(&update_revealer);
     sidebar_box.append(&bottom_list);
 
     let main_hbox = gtk::Box::builder()
@@ -633,12 +762,11 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     let toolbar_view = adw::ToolbarView::builder().content(&main_hbox).build();
     toolbar_view.add_top_bar(&global_header);
 
-    toggle_sidebar_btn.connect_toggled({
-        let _sidebar_box = sidebar_box.clone();
-        move |btn| {
-            let is_active = btn.is_active();
-            for revealer in &sidebar_labels {
-                revealer.set_reveal_child(is_active);
+    toggle_sidebar_btn.connect_toggled(move |btn| {
+        let is_active = btn.is_active();
+        for revealer in &sidebar_labels {
+            if let Some(r) = revealer.upgrade() {
+                r.set_reveal_child(is_active);
             }
         }
     });
@@ -646,5 +774,21 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     window.set_content(Some(&toolbar_view));
     if target_page == "settings" {
         gtk::prelude::GtkWindowExt::set_focus(window, Some(&settings_row));
+    }
+
+    if let Some(cached) = updater::get_cached_update_check() {
+        apply_sidebar_update(Some(cached));
+    } else {
+        let apply_c = apply_sidebar_update;
+        glib::spawn_future_local(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            crate::daemon_client::get_runtime().spawn(async move {
+                let check = updater::check_github_updates_cached_async().await;
+                let _ = tx.send(check);
+            });
+            if let Ok(check) = rx.await {
+                apply_c(Some(check));
+            }
+        });
     }
 }

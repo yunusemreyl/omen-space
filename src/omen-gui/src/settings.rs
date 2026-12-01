@@ -12,13 +12,14 @@ settings.rs — Clean application & daemon configuration
 (All diagnostics, triage, and hardware testing live in Debug Center)
 ───────────────────────────────────────────────────────────── */
 
-pub fn build_page(
+pub(crate) fn build_page(
     window: &adw::ApplicationWindow,
     on_lang_changed: Option<Rc<dyn Fn()>>,
     lb_group_opt: Option<adw::PreferencesGroup>,
     lb_preview_group_opt: Option<adw::PreferencesGroup>,
     initial_tab: &str,
-) -> gtk::Box {
+    on_update_state_changed: Option<Rc<dyn Fn(Option<crate::updater::RemoteUpdateCheck>)>>,
+) -> (gtk::Box, Rc<dyn Fn(&str)>) {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(16)
@@ -104,54 +105,85 @@ pub fn build_page(
     let debug_built = Rc::new(std::cell::Cell::new(false));
 
     {
-        let st = sub_stack.clone();
+        let st = sub_stack.downgrade();
         btn_general.connect_toggled(move |b| {
             if b.is_active() {
-                st.set_visible_child_name("general");
+                if let Some(st) = st.upgrade() {
+                    st.set_visible_child_name("general");
+                }
             }
         });
     }
     {
-        let st = sub_stack.clone();
-        let cont = updates_container.clone();
+        let st = sub_stack.downgrade();
+        let cont = updates_container.downgrade();
         let built = updates_built.clone();
-        let win_u = window.clone();
+        let win_u = window.downgrade();
+        let on_upd = on_update_state_changed.clone();
         btn_updates.connect_toggled(move |b| {
             if b.is_active() {
                 if !built.get() {
-                    cont.append(&crate::updater::build_embedded(&win_u));
-                    built.set(true);
+                    if let (Some(cont), Some(win_u)) = (cont.upgrade(), win_u.upgrade()) {
+                        cont.append(&crate::updater::build_embedded(&win_u, on_upd.clone()));
+                        built.set(true);
+                    }
                 }
-                st.set_visible_child_name("updates");
+                if let Some(st) = st.upgrade() {
+                    st.set_visible_child_name("updates");
+                }
             }
         });
     }
     {
-        let st = sub_stack.clone();
-        let cont = debug_container.clone();
+        let st = sub_stack.downgrade();
+        let cont = debug_container.downgrade();
         let built = debug_built.clone();
-        let win_d = window.clone();
+        let win_d = window.downgrade();
         btn_debug.connect_toggled(move |b| {
             if b.is_active() {
                 if !built.get() {
-                    cont.append(&crate::debug_center::build_embedded(&win_d));
-                    built.set(true);
+                    if let (Some(cont), Some(win_d)) = (cont.upgrade(), win_d.upgrade()) {
+                        cont.append(&crate::debug_center::build_embedded(&win_d));
+                        built.set(true);
+                    }
                 }
-                st.set_visible_child_name("debug");
+                if let Some(st) = st.upgrade() {
+                    st.set_visible_child_name("debug");
+                }
             }
         });
     }
 
-    match initial_tab {
-        "updates" => btn_updates.set_active(true),
-        "debug" => btn_debug.set_active(true),
-        _ => {
-            btn_general.set_active(true);
-            sub_stack.set_visible_child_name("general");
-        }
-    }
+    let switch_tab: Rc<dyn Fn(&str)> = {
+        let btn_general = btn_general.downgrade();
+        let btn_updates = btn_updates.downgrade();
+        let btn_debug = btn_debug.downgrade();
+        let st = sub_stack.downgrade();
+        Rc::new(move |tab: &str| match tab {
+            "updates" => {
+                if let Some(btn) = btn_updates.upgrade() {
+                    btn.set_active(true);
+                }
+            }
+            "debug" => {
+                if let Some(btn) = btn_debug.upgrade() {
+                    btn.set_active(true);
+                }
+            }
+            _ => {
+                if let Some(btn) = btn_general.upgrade() {
+                    btn.set_active(true);
+                }
+                if let Some(st) = st.upgrade() {
+                    st.set_visible_child_name("general");
+                }
+            }
+        })
+    };
 
-    root
+    switch_tab(initial_tab);
+
+    (root, switch_tab)
 }
 
 fn build_general_page(
