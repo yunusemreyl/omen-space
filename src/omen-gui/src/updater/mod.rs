@@ -8,9 +8,11 @@ use std::process::Stdio;
 use std::rc::Rc;
 
 use crate::i18n;
+#[allow(unused_imports)]
+pub(crate) use runner::check_github_updates_async;
 pub(crate) use runner::{
-    check_github_updates_async, check_github_updates_cached_async, clear_cached_update_check,
-    format_update_badge, get_cached_update_check, RemoteUpdateCheck,
+    check_github_updates_cached_async, clear_cached_update_check, format_update_badge,
+    get_cached_update_check, RemoteUpdateCheck,
 };
 use runner::{
     execute_update, resolve_installed_build, run_driver_repair, run_fwupd_check_async,

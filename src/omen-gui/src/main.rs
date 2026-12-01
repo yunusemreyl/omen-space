@@ -444,7 +444,7 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
                 return;
             };
             if let Some(check) = check_opt.filter(|c| c.error.is_none() && c.update_available) {
-                let badge = updater::format_update_badge(check);
+                let badge = updater::format_update_badge(&check);
                 let tip = format!("{} ({})", i18n::t("sidebar_update_available"), badge);
                 ver_lbl.set_label(&badge);
                 btn.set_tooltip_text(Some(&tip));
