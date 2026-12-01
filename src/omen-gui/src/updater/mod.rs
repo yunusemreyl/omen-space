@@ -827,7 +827,7 @@ fn show_firmware_update_modal(window: &adw::ApplicationWindow) {
 #[cfg(test)]
 mod tests {
     use super::format_update_badge;
-    use super::runner::{RemoteUpdateCheck, strip_ansi_codes};
+    use super::runner::{strip_ansi_codes, RemoteUpdateCheck};
     use omen_types::is_newer_semver;
 
     fn make_check(installed_ver: &str, remote_ver: &str, remote_short: &str) -> RemoteUpdateCheck {

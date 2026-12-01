@@ -32,7 +32,9 @@ pub(crate) struct RemoteUpdateCheck {
 static CACHED_UPDATE_CHECK: Mutex<Option<(Instant, RemoteUpdateCheck)>> = Mutex::new(None);
 
 pub(crate) fn get_cached_update_check() -> Option<RemoteUpdateCheck> {
-    let mut guard = CACHED_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = CACHED_UPDATE_CHECK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some((checked_at, ref check)) = *guard {
         if checked_at.elapsed() < UPDATE_CACHE_TTL {
             return Some(check.clone());
@@ -43,7 +45,9 @@ pub(crate) fn get_cached_update_check() -> Option<RemoteUpdateCheck> {
 }
 
 pub(crate) fn clear_cached_update_check() {
-    let mut guard = CACHED_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = CACHED_UPDATE_CHECK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *guard = None;
 }
 
@@ -143,7 +147,9 @@ pub(crate) async fn check_github_updates_cached_async() -> RemoteUpdateCheck {
     }
     let check = check_github_updates_async().await;
     if check.error.is_none() {
-        let mut guard = CACHED_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = CACHED_UPDATE_CHECK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *guard = Some((Instant::now(), check.clone()));
     }
     check
