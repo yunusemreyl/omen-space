@@ -12,6 +12,8 @@ settings.rs — Clean application & daemon configuration
 (All diagnostics, triage, and hardware testing live in Debug Center)
 ───────────────────────────────────────────────────────────── */
 
+pub(crate) type SettingsTabSwitcher = Rc<dyn Fn(&str)>;
+
 pub(crate) fn build_page(
     window: &adw::ApplicationWindow,
     on_lang_changed: Option<Rc<dyn Fn()>>,
@@ -19,7 +21,7 @@ pub(crate) fn build_page(
     lb_preview_group_opt: Option<adw::PreferencesGroup>,
     initial_tab: &str,
     on_update_state_changed: Option<Rc<dyn Fn(Option<crate::updater::RemoteUpdateCheck>)>>,
-) -> (gtk::Box, Rc<dyn Fn(&str)>) {
+) -> (gtk::Box, SettingsTabSwitcher) {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(16)
@@ -154,7 +156,7 @@ pub(crate) fn build_page(
         });
     }
 
-    let switch_tab: Rc<dyn Fn(&str)> = {
+    let switch_tab: SettingsTabSwitcher = {
         let btn_general = btn_general.downgrade();
         let btn_updates = btn_updates.downgrade();
         let btn_debug = btn_debug.downgrade();

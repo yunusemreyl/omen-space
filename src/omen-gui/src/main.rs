@@ -456,7 +456,8 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
         })
     };
 
-    let settings_tab_switcher: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
+    let settings_tab_switcher: Rc<RefCell<Option<settings::SettingsTabSwitcher>>> =
+        Rc::new(RefCell::new(None));
 
     // Secondary pages are built lazily on first selection to cut GUI startup latency (#384).
     let make_lazy_container = || {
