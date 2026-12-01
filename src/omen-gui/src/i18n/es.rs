@@ -10,6 +10,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("nav_lighting", "RGB Studio"),
     ("nav_app_profiles", "Gestor de perfiles"),
     ("nav_settings", "Ajustes"),
+    ("sidebar_update_available", "Actualización disponible"),
     ("title_performance", "Rendimiento"),
     ("title_undervolt", "Energía y Batería"),
     ("title_mux", "Selector de gráficos"),

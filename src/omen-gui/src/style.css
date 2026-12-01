@@ -19,6 +19,50 @@ overlay-split-view > sidebar,
     transition: background-color 150ms ease;
 }
 
+/* ── Sidebar update notification ──────────────────────────── */
+button.os-sidebar-update-btn,
+button.flat.os-sidebar-update-btn {
+    background-color: alpha(@accent_bg_color, 0.12);
+    background-image: none;
+    border: 1px solid alpha(@accent_bg_color, 0.28);
+    border-radius: 8px;
+    margin: 4px 8px;
+    padding: 8px 12px;
+    min-width: 0;
+    min-height: 0;
+    box-shadow: none;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+button.os-sidebar-update-btn:hover,
+button.flat.os-sidebar-update-btn:hover {
+    background-color: alpha(@accent_bg_color, 0.18);
+    background-image: none;
+    border-color: alpha(@accent_bg_color, 0.42);
+}
+
+button.os-sidebar-update-btn:active,
+button.flat.os-sidebar-update-btn:active {
+    background-color: alpha(@accent_bg_color, 0.24);
+    background-image: none;
+}
+
+.os-sidebar-update-icon {
+    color: @accent_color;
+}
+
+.os-sidebar-update-title {
+    color: @window_fg_color;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.os-sidebar-update-ver {
+    color: alpha(@window_fg_color, 0.64);
+    font-size: 11px;
+    font-weight: 500;
+}
+
 /* ── Typography scale ─────────────────────────────────────── */
 .page-title {
     color: @window_fg_color;
