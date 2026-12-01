@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/Versi%C3%B3n-v2.6.2-e11d48?style=flat-square" alt="Versión v2.6.2" />
+      <img src="https://img.shields.io/badge/Versi%C3%B3n-v2.6.3-e11d48?style=flat-square" alt="Versión v2.6.3" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/Licencia-GPL--3.0-10b981?style=flat-square" alt="Licencia" />
@@ -87,7 +87,17 @@ curl -sSL https://raw.githubusercontent.com/yunusemreyl/omen-space/main/install.
 
 ---
 
-## Novedades en v2.6.2
+## Novedades en v2.6.3
+
+- **Notificación de actualización en la barra lateral (`#427`):** `omen-gui` comprueba actualizaciones en segundo plano y muestra una notificación discreta en la barra lateral izquierda cuando hay una nueva versión o commit; al hacer clic navega directamente a **Ajustes → Actualizaciones** y se sincroniza tras actualizaciones, recargas e idiomas (TR/EN/ES).
+- **Copia de seguridad y restauración (`#420`, `#421`):** Exporta e importa todas las preferencias del demonio, la GUI y los preajustes en un único archivo JSON desde **Ajustes → Copia de seguridad y restauración**, `omen-cli system export-settings|import-settings` o D-Bus `org.hp.omen.Settings`, con validación previa, protección por placa/CPU para ajustes de CPU y respaldo automático.
+- **Activador Feral GameMode y perfiles de aplicaciones (`#410`, `#413`, `#414`):** Cambia automáticamente el perfil térmico y los ventiladores mientras un juego usa `gamemoded` (`--gamemode-watch`, `omen-cli power gamemode`) y corrige la traducción de etiquetas `"Eco"` y modos de ventilador en Perfiles de Apps.
+- **Protección DKMS, botón Reparar, sincronización `uleds` y respaldo de batería (`#405`–`#408`):** Instalación build-first del controlador con **Ajustes → Actualizaciones → Reparar**, sincronización de retroiluminación de teclado vía `uleds`, lectura de `cTGP`/`Boost` en `omen-cli fetch` y respaldo seguro a `auto` cuando el firmware rechaza `hold` (`0x2B`).
+- **Correcciones en `8EDD` PL1/PL2 0W, inicio en `8D88`, placas `88F7`/`8C2F`, GPU AMD discreta y efectos RGB (`#404`, `#409`, `#412`, `#415`, `#416`, `#428`):** Evita el límite 0W en `8EDD`/`8EEC`/`8EEF`, omite directorios `platform-profile`, optimiza el arranque (~18 s → rápido en `8D88`), verifica `88F7` y `8C2F`, prioriza GPUs AMD discretas sin despertar D3cold y mejora `Reactive`, liberación Primax y patrones `Starlight`/`Raindrop`/`Ripple`.
+
+---
+
+## Anteriormente en v2.6.2
 
 - **Sincronización de energía en Rendimiento y modo Eco por batería opcional (`#398`):** Se trasladó el cambio automático a Eco directamente a la página **Rendimiento** como **Sincronizar con el estado de la batería** (desactivado por defecto) junto a **Sincronizar con la gestión de energía del sistema** (`SetSystemPowerSync`, `omen-cli power system-sync on|off`). Cuando `TLP` o `auto-cpufreq` está activo o habilitado, el interruptor se oculta y muestra qué gestor controla la energía del sistema.
 - **Renderizado nativo en cuadrícula `LampArray` y corrección de columnas (`#401`):** Los efectos RGB por software ahora se renderizan directamente sobre la cuadrícula física `(x, y)` de `LampArray`, eliminando las columnas apagadas en OMEN MAX 16 (`8D88`, 120 LEDs en 6×20) y corrigiendo el redondeo de columnas en `KEY_COORDS`.
@@ -100,16 +110,6 @@ curl -sSL https://raw.githubusercontent.com/yunusemreyl/omen-space/main/install.
 
 - **Motor RGB fluido con consumo mínimo de CPU:** Bucle unificado `rgb_engine_loop` con reposo a 0 % CPU mediante `tokio::sync::Notify`, renderizado en pila (`render_per_key_rgb`), mapeo precalculado de `LampArray` con diff por bloques sucios, envíos HID por lotes con `O_NONBLOCK`, y vista previa en `omen-gui` a 40 FPS con glifos en caché y fase continua al ajustar la velocidad (`~59.8 µs/fotograma`, `<0.18 %` de 1 núcleo a 30 FPS en `--release`).
 - **Cambio automático CA / Batería configurable y restauración completa al conectar CA (`#398`):** Nuevo interruptor **Auto-Switch Profile on AC / Battery** (`Ajustes -> Rendimiento`, `omen-cli power auto-switch on|off`, D-Bus `SetAcAutoSwitch`), restauración del perfil previo al reconectar el cargador, sincronización de `energy_performance_preference` (EPP) de CPU, recuperación de límites RAPL, fallback `performance -> balanced` en `power-profiles-daemon` y restauración de `PL1/PL2` en `hp-wmi.c` tanto en `Balanced` como en `Performance`.
-
----
-
-## Anteriormente en v2.6.0
-
-- **Preajustes de color por tecla en RGB Studio (`#397`):** Guarda, carga, sobrescribe y elimina distribuciones personalizadas de 104 teclas (`~/.config/omenspace/key_presets.json`) directamente en RGB Studio con detección de edición activa y traducción TR/EN/ES (contribución de [@Dmitriy-Romanov](https://github.com/Dmitriy-Romanov)).
-- **RGB Reactivo y Onda Primax de ultra baja latencia (`#385`):** Despertar instantáneo por pulsación en `evdev`, escritura HID por lotes en una sola apertura y diff por páginas sucias en `0461:4F03` (de 10 paquetes/fotograma a 1–3), junto con control completo del deslizador de velocidad en `Reactive` y `Ripple`.
-- **Perfiles de energía verificados y diagnóstico UMA (`#396`):** Exclusión de `amd-pmf`, verificación por relectura en `platform_profile` / `thermal_profile`, errores D-Bus explícitos con aviso de modo UMA (`gpu_mux_mode=3`) y reversión automática de la UI/bandeja/overlay si la BIOS rechaza el cambio.
-- **Estabilidad térmica en OMEN 16-wf1xxx (`8C76`/`8C77`/`8C78`) (`#395`):** Eliminado el bucle de oscilación `Balanced <-> Performance` con `power-profiles-daemon` y las escrituras a 1 Hz en reposo; modo `Auto` delegado al EC nativo (`prefer_ec_auto_fan`) y mejoras en `hp-wmi` (`PWM_MODE_AUTO` / `max_reset`) para evitar bloqueos al 100 %.
-- **Botón de parada inmediata en limpieza de ventiladores (`#364`, `#385`):** Nuevo botón **Detener y volver a Automático** (`CancelFanCleaning`) y corrección de detección monozona (`rgb_zone_count = 1`) en hardware (`#369`).
 
 ---
 
