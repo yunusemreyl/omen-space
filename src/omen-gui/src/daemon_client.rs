@@ -619,7 +619,10 @@ where
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_at, ref specs)) = *guard {
-            if now.checked_duration_since(cached_at).is_some_and(|age| age < ttl) {
+            if now
+                .checked_duration_since(cached_at)
+                .is_some_and(|age| age < ttl)
+            {
                 return specs.clone();
             }
         }
