@@ -566,13 +566,24 @@ pub async fn generate_diagnostic_report_async() -> Result<String, Box<dyn std::e
     Ok(proxy.generate_diagnostic_report().await?)
 }
 
-pub fn get_hardware_specs_sync() -> HardwareSpecs {
-    let json_str = block_with_timeout(2500, "{}".to_string(), get_hardware_specs_async());
-    let mut specs: HardwareSpecs = match serde_json::from_str(&json_str) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("HardwareSpecs parse error: {} | JSON: {}", e, json_str);
-            HardwareSpecs::default()
+fn parse_and_normalize_hardware_specs(json_str: &str) -> (HardwareSpecs, bool) {
+    let trimmed = json_str.trim();
+    let (mut specs, valid) = if trimmed == "{}" {
+        (HardwareSpecs::default(), false)
+    } else {
+        match serde_json::from_str::<HardwareSpecs>(trimmed) {
+            Ok(s) => {
+                let has_identity = !s.product_name.is_empty()
+                    || !s.cpu_spec.is_empty()
+                    || !s.gpu_spec.is_empty()
+                    || !s.os_spec.is_empty()
+                    || !s.board_name.is_empty();
+                (s, has_identity)
+            }
+            Err(e) => {
+                eprintln!("HardwareSpecs parse error: {} | JSON: {}", e, json_str);
+                (HardwareSpecs::default(), false)
+            }
         }
     };
     if specs.product_name.is_empty() {
@@ -593,7 +604,45 @@ pub fn get_hardware_specs_sync() -> HardwareSpecs {
     if specs.os_spec.is_empty() {
         specs.os_spec = "Linux".to_string();
     }
+    (specs, valid)
+}
+
+fn get_hardware_specs_cached_with<F>(
+    cache: &std::sync::Mutex<Option<(std::time::Instant, HardwareSpecs)>>,
+    ttl: std::time::Duration,
+    now: std::time::Instant,
+    fetch_json: F,
+) -> HardwareSpecs
+where
+    F: FnOnce() -> String,
+{
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_at, ref specs)) = *guard {
+            if now.checked_duration_since(cached_at).is_some_and(|age| age < ttl) {
+                return specs.clone();
+            }
+        }
+    }
+
+    let json_str = fetch_json();
+    let (specs, valid) = parse_and_normalize_hardware_specs(&json_str);
+    if valid {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((now, specs.clone()));
+    }
     specs
+}
+
+pub fn get_hardware_specs_sync() -> HardwareSpecs {
+    static SPECS_CACHE: std::sync::Mutex<Option<(std::time::Instant, HardwareSpecs)>> =
+        std::sync::Mutex::new(None);
+    get_hardware_specs_cached_with(
+        &SPECS_CACHE,
+        std::time::Duration::from_secs(30),
+        std::time::Instant::now(),
+        || block_with_timeout(2500, "{}".to_string(), get_hardware_specs_async()),
+    )
 }
 
 pub fn set_color_sync(zone_val: i32, hex_color: String) {
@@ -861,5 +910,58 @@ mod runtime_safety_tests {
                 .unwrap()
         });
         assert_eq!(res, 33);
+    }
+
+    #[test]
+    fn hardware_specs_cache_hits_within_ttl_and_skips_invalid_fallback() {
+        let cache = std::sync::Mutex::new(None);
+        let ttl = std::time::Duration::from_secs(30);
+        let t0 = std::time::Instant::now();
+        let mut calls = 0u32;
+
+        // 1. Transient timeout ("{}") must NOT be cached.
+        let fallback = get_hardware_specs_cached_with(&cache, ttl, t0, || {
+            calls += 1;
+            "{}".to_string()
+        });
+        assert_eq!(fallback.product_name, "HP Device");
+        assert_eq!(calls, 1);
+
+        // 2. Malformed or empty-fields payload must also NOT be cached.
+        let empty = get_hardware_specs_cached_with(&cache, ttl, t0, || {
+            calls += 1;
+            r#"{"product_name":"","cpu_spec":""}"#.to_string()
+        });
+        assert_eq!(empty.product_name, "HP Device");
+        assert_eq!(calls, 2);
+
+        // 3. Valid daemon payload is cached; subsequent calls within 30s reuse it.
+        let valid_json = concat!(
+            r#"{"product_name":"OMEN 16","board_name":"8D88","#,
+            r#""cpu_spec":"Ryzen 9","gpu_spec":"RTX 4070"}"#,
+        );
+        for sec in [1u64, 5, 10, 20, 29] {
+            let later = t0 + std::time::Duration::from_secs(sec);
+            let specs = get_hardware_specs_cached_with(&cache, ttl, later, || {
+                calls += 1;
+                valid_json.to_string()
+            });
+            assert_eq!(specs.product_name, "OMEN 16");
+            assert_eq!(specs.board_name, "8D88");
+        }
+        assert_eq!(
+            calls, 3,
+            "5 calls within 30s TTL after valid fetch must reuse cached specs"
+        );
+
+        // 4. After TTL expires, cache refreshes.
+        let expired = t0 + std::time::Duration::from_secs(31);
+        let refreshed_json = r#"{"product_name":"OMEN 16 Refreshed","board_name":"8D88"}"#;
+        let refreshed = get_hardware_specs_cached_with(&cache, ttl, expired, || {
+            calls += 1;
+            refreshed_json.to_string()
+        });
+        assert_eq!(refreshed.product_name, "OMEN 16 Refreshed");
+        assert_eq!(calls, 4);
     }
 }

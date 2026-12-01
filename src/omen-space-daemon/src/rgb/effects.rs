@@ -6,6 +6,14 @@ pub fn should_stream_software_frame(hw_effects: bool, has_mcu_effect: bool) -> b
     !hw_effects || !has_mcu_effect
 }
 
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
 fn sparkle_hash(eff_idx: usize, tick: u64) -> f64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -199,14 +207,17 @@ pub fn compute_point_effect_rgb(
             bf = b1 as f64 * max_intensity;
         }
         "ripple" => {
-            let wave_speed = 8.0 + clamped_speed * 20.0;
+            let wave_speed = 6.0 + clamped_speed * 10.0;
             let fade_rate = 0.55 + clamped_speed * 1.1;
+            let thickness = 1.85;
             for &(kx, ky, age) in recent_keys {
                 let dist = ((kx - key_x).powi(2) + (ky - key_y).powi(2)).sqrt();
                 let radius = age * wave_speed;
-                let thickness = 1.15;
-                if (dist - radius).abs() < thickness {
-                    let intensity = (1.0 - age * fade_rate).clamp(0.0, 1.0);
+                let delta = (dist - radius).abs();
+                if delta < thickness {
+                    let ring = 1.0 - delta / thickness;
+                    let fade = (1.0 - age * fade_rate).clamp(0.0, 1.0);
+                    let intensity = ring * fade;
                     rf += r1 as f64 * intensity;
                     gf += g1 as f64 * intensity;
                     bf += b1 as f64 * intensity;
@@ -217,15 +228,33 @@ pub fn compute_point_effect_rgb(
             bf = bf.clamp(0.0, 255.0);
         }
         "starlight" => {
-            let phase = (point_idx as f64 * 2.39996323) + ((point_idx % 7) as f64 * 0.7);
-            let s = (((step * 1.6 + phase).sin() - 0.62) / 0.38).clamp(0.0, 1.0);
+            let h1 = splitmix64(point_idx as u64);
+            let h2 = splitmix64(h1);
+            let u_phase = (h1 & 0xFFFF_FFFF) as f64 / (u32::MAX as f64);
+            let u_freq = ((h1 >> 32) & 0xFFFF_FFFF) as f64 / (u32::MAX as f64);
+            let phase = u_phase * std::f64::consts::TAU;
+            let freq = 0.85 + u_freq * 1.35;
+            let s = (((step * freq + phase).sin() - 0.62) / 0.38).clamp(0.0, 1.0);
             let intensity = s * s;
-            rf = r1 as f64 * intensity;
-            gf = g1 as f64 * intensity;
-            bf = b1 as f64 * intensity;
+
+            let hue_w = (((h2 & 0xFF) as f64 / 255.0) - 0.5) * 0.28;
+            let (cr, cg, cb) = (r1 as f64, g1 as f64, b1 as f64);
+            let tr = (cr + (cg - cb) * hue_w).clamp(0.0, 255.0)
+                * (0.88 + (((h2 >> 8) & 0xFF) as f64 / 255.0) * 0.12);
+            let tg = (cg + (cb - cr) * hue_w).clamp(0.0, 255.0)
+                * (0.88 + (((h2 >> 16) & 0xFF) as f64 / 255.0) * 0.12);
+            let tb = (cb + (cr - cg) * hue_w).clamp(0.0, 255.0)
+                * (0.88 + (((h2 >> 24) & 0xFF) as f64 / 255.0) * 0.12);
+
+            rf = tr * intensity;
+            gf = tg * intensity;
+            bf = tb * intensity;
         }
         "raindrop" => {
-            let drop_pos = (step * 4.0 + (col as f64) * 2.7).rem_euclid(8.0);
+            let h = splitmix64((col as u64) ^ 0x5241_494E);
+            let phase_offset = ((h & 0xFFFF_FFFF) as f64 / (u32::MAX as f64)) * 8.0;
+            let speed_mult = 0.70 + (((h >> 32) & 0xFFFF_FFFF) as f64 / (u32::MAX as f64)) * 0.75;
+            let drop_pos = (step * 4.0 * speed_mult + phase_offset).rem_euclid(8.0);
             let dy = (key_y - drop_pos).abs();
             if dy < 1.25 {
                 let f = 1.0 - dy / 1.25;
@@ -422,13 +451,13 @@ mod tests {
             (0, 255, 128),
             (0, 0, 0),
             1.0,
-            &[(s_pos.0, s_pos.1, 0.28)],
+            &[(s_pos.0, s_pos.1, 0.42)],
         );
         assert_ne!(early[55], "000000", "ring center lights up immediately");
         assert_eq!(early[60], "000000", "key J far away not yet reached");
         assert_ne!(
             later[60], "000000",
-            "expanding ring reaches J at t=0.28s (#385)"
+            "expanding ring reaches J at t=0.42s (#385)"
         );
     }
 
@@ -473,7 +502,7 @@ mod tests {
             (0, 200, 255),
             (0, 0, 0),
             1.0,
-            &[(s_pos.0, s_pos.1, 0.25)],
+            &[(s_pos.0, s_pos.1, 0.42)],
         );
         let fast_ripple = render_per_key_frame(
             "ripple",
@@ -483,10 +512,10 @@ mod tests {
             (0, 200, 255),
             (0, 0, 0),
             1.0,
-            &[(s_pos.0, s_pos.1, 0.25)],
+            &[(s_pos.0, s_pos.1, 0.42)],
         );
-        // At t=0.25s: speed=15 -> radius=2.75 (hits G slot 58, dist=3.0; misses L slot 62, dist=7.0).
-        // At t=0.25s: speed=100 -> radius=7.0 (hits L slot 62, dist=7.0; passed G slot 58).
+        // At t=0.42s: speed=15 -> radius=3.15 (hits G slot 58, dist=3.0; misses L slot 62, dist=7.0).
+        // At t=0.42s: speed=100 -> radius=6.72 (hits L slot 62, dist=7.0; passed G slot 58).
         assert_ne!(slow_ripple[58], "000000");
         assert_eq!(slow_ripple[62], "000000");
         assert_eq!(fast_ripple[58], "000000");
@@ -626,5 +655,174 @@ mod tests {
             cols, expected,
             "104-slot column quantization must cover every column 0..=19 with no holes (#401)"
         );
+    }
+
+    #[test]
+    fn starlight_scatters_without_monotonic_bands_and_varies_hue() {
+        // Record the first step each key slot reaches bright intensity across slots 0..30.
+        let mut peak_steps = Vec::with_capacity(30);
+        let mut blue_green_ratios = std::collections::BTreeSet::new();
+
+        for idx in 0..30usize {
+            let (x, y) = slot_coords(idx);
+            let col = slot_x_to_col(x);
+            let mut best_step = 0usize;
+            let mut best_sum = 0u16;
+            for tick in 0..120usize {
+                let c = compute_point_effect_rgb(
+                    "starlight",
+                    tick as f64 * 0.08,
+                    50,
+                    "ltr",
+                    idx,
+                    col,
+                    20,
+                    x,
+                    y,
+                    (0, 160, 255),
+                    (0, 0, 0),
+                    1.0,
+                    &[],
+                );
+                let sum = c.0 as u16 + c.1 as u16 + c.2 as u16;
+                if sum > best_sum {
+                    best_sum = sum;
+                    best_step = tick;
+                }
+                if c.2 > 180 {
+                    blue_green_ratios.insert((c.0, ((c.1 as u16 * 100) / c.2 as u16) as u8));
+                }
+            }
+            assert!(best_sum > 100, "slot {idx} should twinkle brightly");
+            peak_steps.push(best_step as isize);
+        }
+
+        // Adjacent keys must NOT step linearly/monotonically (which created diagonal stripes).
+        let diffs: Vec<isize> = peak_steps.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(diffs.iter().any(|&d| d > 0) && diffs.iter().any(|&d| d < 0));
+        let unique_diffs: std::collections::BTreeSet<isize> = diffs.into_iter().collect();
+        assert!(
+            unique_diffs.len() > 8,
+            "starlight peak steps must scatter across keys, got diffs {:?}",
+            unique_diffs
+        );
+        assert!(
+            blue_green_ratios.len() > 3,
+            "starlight must add subtle per-star RGB hue variation"
+        );
+    }
+
+    #[test]
+    fn raindrop_columns_have_non_monotonic_staggered_drop_offsets() {
+        let mut peak_rows_t0 = Vec::with_capacity(20);
+        let mut peak_rows_t1 = Vec::with_capacity(20);
+        for col in 0..20usize {
+            let mut best_y0 = 0usize;
+            let mut best_b0 = 0u8;
+            let mut best_y1 = 0usize;
+            let mut best_b1 = 0u8;
+            for y_step in 0..=50usize {
+                let y = y_step as f64 * 0.1;
+                let c0 = compute_point_effect_rgb(
+                    "raindrop",
+                    0.0,
+                    50,
+                    "ltr",
+                    col,
+                    col,
+                    20,
+                    col as f64,
+                    y,
+                    (0, 200, 255),
+                    (0, 0, 0),
+                    1.0,
+                    &[],
+                );
+                if c0.2 > best_b0 {
+                    best_b0 = c0.2;
+                    best_y0 = y_step;
+                }
+                let c1 = compute_point_effect_rgb(
+                    "raindrop",
+                    0.45,
+                    50,
+                    "ltr",
+                    col,
+                    col,
+                    20,
+                    col as f64,
+                    y,
+                    (0, 200, 255),
+                    (0, 0, 0),
+                    1.0,
+                    &[],
+                );
+                if c1.2 > best_b1 {
+                    best_b1 = c1.2;
+                    best_y1 = y_step;
+                }
+            }
+            peak_rows_t0.push(best_y0 as isize);
+            peak_rows_t1.push(best_y1 as isize);
+        }
+
+        let diffs: Vec<isize> = peak_rows_t0.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(
+            diffs.iter().any(|&d| d > 0) && diffs.iter().any(|&d| d < 0),
+            "raindrop column vertical positions must not advance monotonically: {:?}",
+            peak_rows_t0
+        );
+        // Independent fall speeds + offsets produce varied positions over time.
+        assert_ne!(peak_rows_t0, peak_rows_t1);
+    }
+
+    #[test]
+    fn ripple_reaches_intermediate_keys_smoothly_without_skipping() {
+        let s_pos = slot_coords(55); // S (x=3.25, y=3.0)
+        let row_slots = [56usize, 57, 58, 59, 60, 61, 62]; // D, F, G, H, J, K, L
+        let mut lit_frames = [0usize; 7];
+
+        for tick in 0..24usize {
+            let age = tick as f64 * 0.025; // 25ms interactive frame step at max speed=100
+            let frame = render_per_key_rgb(
+                "ripple",
+                0.0,
+                100,
+                "ltr",
+                (0, 255, 180),
+                (0, 0, 0),
+                1.0,
+                &[(s_pos.0, s_pos.1, age)],
+            );
+            for (idx, &slot) in row_slots.iter().enumerate() {
+                if frame[slot].1 > 0 {
+                    lit_frames[idx] += 1;
+                }
+            }
+        }
+
+        for (idx, &count) in lit_frames.iter().enumerate() {
+            assert!(
+                count >= 3,
+                "ripple at max speed skipped or clipped intermediate slot {} (lit {} frames)",
+                row_slots[idx],
+                count
+            );
+        }
+
+        // Smooth falloff: at t=0.25s (speed=100, radius=4.0), H (dist=4.0) is brightest,
+        // G (dist=3.0, delta=1.0) is brighter than F (dist=2.0, delta=2.0 -> off).
+        let mid = render_per_key_rgb(
+            "ripple",
+            0.0,
+            100,
+            "ltr",
+            (0, 255, 180),
+            (0, 0, 0),
+            1.0,
+            &[(s_pos.0, s_pos.1, 0.25)],
+        );
+        assert!(mid[59].1 > mid[58].1);
+        assert!(mid[58].1 > mid[57].1);
     }
 }

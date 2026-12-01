@@ -279,6 +279,10 @@ impl HidPerKeyBackend {
         self.is_primax_mcu
     }
 
+    pub fn is_primax_mode_active(&self) -> bool {
+        self.primax_mode_active.load(Ordering::SeqCst)
+    }
+
     pub fn is_lamparray(&self) -> bool {
         self.lamparray.is_some()
     }
@@ -316,9 +320,21 @@ impl HidPerKeyBackend {
         }
     }
 
-    #[cfg(test)]
     pub fn invalidate_primax_cache(&self) {
         self.invalidate_cache();
+    }
+
+    /// Release Primax MCU per-key software control back to native Fn presets (`0x09 0x00`),
+    /// resetting the active flag and cached LED pages (#385, #411).
+    pub fn release_primax_to_hw(&self) -> bool {
+        if !self.is_primax_mcu {
+            return false;
+        }
+        let pkt = Self::build_primax_report(0x09, 0x00, 0x01, &[0x00]);
+        let ok = self.write_primax_report(&pkt);
+        self.primax_mode_active.store(false, Ordering::SeqCst);
+        self.invalidate_primax_cache();
+        ok
     }
 
     fn write_primax_report(&self, report: &[u8; Self::PACKET_SIZE]) -> bool {

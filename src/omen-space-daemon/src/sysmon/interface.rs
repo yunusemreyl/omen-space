@@ -10,35 +10,47 @@ impl SysMonInterface {
     }
 }
 
+fn collect_diagnostics_json() -> String {
+    let stats = fetch_system_stats();
+    serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn collect_hardware_specs_json() -> String {
+    let mut specs = get_hardware_specs();
+    // The rest of the specs never change at runtime and stay cached (they cost a
+    // nvidia-smi/lspci spawn); the drive list is a few sysfs reads, so keep it fresh.
+    crate::sysmon::drives::refresh_specs(&mut specs);
+    if let Some(bat) = crate::sysmon::battery::current_battery() {
+        let cap_wh = bat.energy_full_wh.or(bat.energy_design_wh).unwrap_or(0.0);
+        let health_str = bat
+            .health_pct
+            .map(|h| format!(" · {:.0}% Health", h))
+            .unwrap_or_default();
+        let cycles_str = bat
+            .cycle_count
+            .map(|c| format!(" ({} cycles)", c))
+            .unwrap_or_default();
+        if cap_wh > 0.0 {
+            specs.battery_spec = format!("{:.1} Wh Li-ion{}{}", cap_wh, health_str, cycles_str);
+        } else {
+            specs.battery_spec = format!("{}%{}", bat.charge_pct, health_str);
+        }
+    }
+    serde_json::to_string(&specs).unwrap_or_else(|_| "{}".to_string())
+}
+
 #[interface(name = "org.hp.omen.SysMon")]
 impl SysMonInterface {
     async fn get_diagnostics(&self) -> String {
-        let stats = fetch_system_stats();
-        serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string())
+        tokio::task::spawn_blocking(collect_diagnostics_json)
+            .await
+            .unwrap_or_else(|_| "{}".to_string())
     }
 
     async fn get_hardware_specs(&self) -> String {
-        let mut specs = get_hardware_specs();
-        // The rest of the specs never change at runtime and stay cached (they cost a
-        // nvidia-smi/lspci spawn); the drive list is a few sysfs reads, so keep it fresh.
-        crate::sysmon::drives::refresh_specs(&mut specs);
-        if let Some(bat) = crate::sysmon::battery::current_battery() {
-            let cap_wh = bat.energy_full_wh.or(bat.energy_design_wh).unwrap_or(0.0);
-            let health_str = bat
-                .health_pct
-                .map(|h| format!(" · {:.0}% Health", h))
-                .unwrap_or_default();
-            let cycles_str = bat
-                .cycle_count
-                .map(|c| format!(" ({} cycles)", c))
-                .unwrap_or_default();
-            if cap_wh > 0.0 {
-                specs.battery_spec = format!("{:.1} Wh Li-ion{}{}", cap_wh, health_str, cycles_str);
-            } else {
-                specs.battery_spec = format!("{}%{}", bat.charge_pct, health_str);
-            }
-        }
-        serde_json::to_string(&specs).unwrap_or_else(|_| "{}".to_string())
+        tokio::task::spawn_blocking(collect_hardware_specs_json)
+            .await
+            .unwrap_or_else(|_| "{}".to_string())
     }
 
     async fn generate_diagnostic_report(&self) -> String {
@@ -534,4 +546,23 @@ fn build_unified_system_dump() -> String {
     report.push_str("```\n");
 
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn diagnostics_and_hardware_specs_return_valid_json_via_spawn_blocking() {
+        let iface = SysMonInterface::new();
+        let diag_json = iface.get_diagnostics().await;
+        let diag_val: serde_json::Value =
+            serde_json::from_str(&diag_json).expect("get_diagnostics must return valid JSON");
+        assert!(diag_val.is_object());
+
+        let specs_json = iface.get_hardware_specs().await;
+        let specs: HardwareSpecs =
+            serde_json::from_str(&specs_json).expect("get_hardware_specs must return valid JSON");
+        assert!(!specs.kernel_version.is_empty());
+    }
 }

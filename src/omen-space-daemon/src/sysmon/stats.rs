@@ -3,6 +3,68 @@ use crate::sysmon::sensors::*;
 use crate::sysmon::utils::*;
 pub use omen_types::SystemStats;
 use std::fs;
+use std::path::Path;
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct HwmonGpuReading {
+    pub suspended: bool,
+    pub temp: Option<i32>,
+    pub power_w: Option<f64>,
+}
+
+/// Check `hwmon/device/power/runtime_status` (or `../power/runtime_status` under PCI sysfs)
+/// so an idle AMD/open-source dGPU in D3cold/BOCO is never woken by polling its hwmon files.
+pub(crate) fn is_hwmon_device_suspended(sensor_path: &Path) -> bool {
+    let Some(hwmon_dir) = sensor_path.parent() else {
+        return false;
+    };
+    let direct = hwmon_dir.join("device/power/runtime_status");
+    let fallback = hwmon_dir
+        .parent()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("hwmon"))
+        .and_then(|p| p.parent())
+        .map(|dev| dev.join("power/runtime_status"));
+
+    let status = fs::read_to_string(&direct)
+        .ok()
+        .or_else(|| fallback.and_then(|p| fs::read_to_string(p).ok()));
+
+    status.is_some_and(|s| s.trim() == "suspended")
+}
+
+pub(crate) fn read_hwmon_gpu_metrics(
+    temp_path: Option<&Path>,
+    pwr_path: Option<&Path>,
+) -> HwmonGpuReading {
+    if temp_path.is_some_and(is_hwmon_device_suspended)
+        || pwr_path.is_some_and(is_hwmon_device_suspended)
+    {
+        return HwmonGpuReading {
+            suspended: true,
+            temp: None,
+            power_w: None,
+        };
+    }
+
+    let temp = temp_path.and_then(|p| {
+        fs::read_to_string(p)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|milli| (milli / 1000.0) as i32)
+    });
+    let power_w = pwr_path.and_then(|p| {
+        fs::read_to_string(p)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|micro| micro / 1_000_000.0)
+    });
+
+    HwmonGpuReading {
+        suspended: false,
+        temp,
+        power_w,
+    }
+}
 /// Instantaneous, Zero-Fork Telemetry Fetch
 pub fn fetch_system_stats() -> SystemStats {
     let mut stats = SystemStats::default();
@@ -239,27 +301,30 @@ pub fn fetch_system_stats() -> SystemStats {
     }
 
     // Fallback to sysfs hwmon GPU paths if NVML did not yield metrics (e.g. open source drivers like nouveau/amdgpu)
-    if stats.gpu_temp == 0 && !has_nvidia && !nvml_timed_out {
-        if let Some(ref p) = paths.gpu_temp_path {
-            if let Ok(s) = fs::read_to_string(p) {
-                if let Ok(milli) = s.trim().parse::<f64>() {
-                    stats.gpu_temp = (milli / 1000.0) as i32;
+    if !has_nvidia && !nvml_timed_out {
+        let hwmon_gpu = read_hwmon_gpu_metrics(
+            paths.gpu_temp_path.as_deref(),
+            paths.gpu_pwr_path.as_deref(),
+        );
+        if hwmon_gpu.suspended {
+            stats.gpu_temp = 0;
+            stats.gpu_pwr = -1.0;
+            stats.gpu_sample_state = omen_types::GpuSampleState::Suspended;
+        } else {
+            if stats.gpu_temp == 0 {
+                if let Some(t) = hwmon_gpu.temp {
+                    stats.gpu_temp = t;
                 }
             }
-        }
-    }
-    if stats.gpu_pwr <= 0.0 && !has_nvidia && !nvml_timed_out {
-        if let Some(ref p) = paths.gpu_pwr_path {
-            if let Ok(s) = fs::read_to_string(p) {
-                if let Ok(micro) = s.trim().parse::<f64>() {
-                    stats.gpu_pwr = micro / 1_000_000.0;
+            if stats.gpu_pwr <= 0.0 {
+                if let Some(p) = hwmon_gpu.power_w {
+                    stats.gpu_pwr = p;
                 }
             }
+            if stats.gpu_temp > 0 || stats.gpu_pwr > 0.0 {
+                stats.gpu_sample_state = omen_types::GpuSampleState::Active;
+            }
         }
-    }
-
-    if !has_nvidia && (stats.gpu_temp > 0 || stats.gpu_pwr > 0.0) {
-        stats.gpu_sample_state = omen_types::GpuSampleState::Active;
     }
     // Total System Power: expose the provenance instead of presenting a fixed overhead as measured.
     stats.total_power_estimated = Some(true);
@@ -365,4 +430,73 @@ pub fn fetch_system_stats() -> SystemStats {
     stats.battery = crate::sysmon::battery::current_battery();
 
     stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amdgpu_hwmon_skips_reading_when_device_runtime_suspended() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-stats-amdgpu-susp-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let hwmon = dir.join("hwmon4");
+        fs::create_dir_all(hwmon.join("device/power")).unwrap();
+        fs::write(hwmon.join("name"), "amdgpu\n").unwrap();
+        fs::write(hwmon.join("device/power/runtime_status"), "suspended\n").unwrap();
+        let t1 = hwmon.join("temp1_input");
+        let p1 = hwmon.join("power1_average");
+        fs::write(&t1, "58000\n").unwrap();
+        fs::write(&p1, "21000000\n").unwrap();
+
+        let reading = read_hwmon_gpu_metrics(Some(&t1), Some(&p1));
+        assert_eq!(
+            reading,
+            HwmonGpuReading {
+                suspended: true,
+                temp: None,
+                power_w: None,
+            }
+        );
+
+        // Once active, temperature and power are read normally.
+        fs::write(hwmon.join("device/power/runtime_status"), "active\n").unwrap();
+        let active = read_hwmon_gpu_metrics(Some(&t1), Some(&p1));
+        assert_eq!(
+            active,
+            HwmonGpuReading {
+                suspended: false,
+                temp: Some(58),
+                power_w: Some(21.0),
+            }
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn amdgpu_hwmon_walks_up_pci_device_power_when_device_symlink_absent() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-stats-amdgpu-pci-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let hwmon = dir.join("hwmon/hwmon4");
+        fs::create_dir_all(&hwmon).unwrap();
+        fs::create_dir_all(dir.join("power")).unwrap();
+        fs::write(dir.join("power/runtime_status"), "suspended\n").unwrap();
+        let t1 = hwmon.join("temp1_input");
+        fs::write(&t1, "45000\n").unwrap();
+
+        assert!(is_hwmon_device_suspended(&t1));
+        fs::remove_file(dir.join("power/runtime_status")).unwrap();
+        assert!(!is_hwmon_device_suspended(&t1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
