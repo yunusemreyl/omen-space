@@ -10,7 +10,7 @@ use zbus::interface;
 const CONFIG_PATH: &str = "/etc/omen-space/ryzen.json";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
-struct RyzenConfig {
+pub(crate) struct RyzenConfig {
     stapm_limit: u32,
     fast_limit: u32,
     slow_limit: u32,
@@ -19,6 +19,14 @@ struct RyzenConfig {
 }
 
 impl RyzenConfig {
+    /// Settings backup: parse an imported `ryzen.json` section.
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        serde_json::to_value(cfg).map_err(|e| e.to_string())
+    }
+
     fn load() -> Self {
         if let Ok(data) = fs::read_to_string(CONFIG_PATH) {
             serde_json::from_str(&data).unwrap_or_default()

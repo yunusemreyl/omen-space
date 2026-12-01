@@ -19,6 +19,7 @@ mod monitoring;
 mod mux;
 mod performance_control;
 mod settings;
+mod settings_backup_ui;
 mod ui_scale;
 mod undervolt;
 mod updater;

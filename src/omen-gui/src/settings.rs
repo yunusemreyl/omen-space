@@ -633,6 +633,8 @@ fn build_general_page(
         }
     });
 
+    page.append(&crate::settings_backup_ui::build_group(window));
+
     // ── 5. About OmenSpace ────────────────────────────────────
     let about_group = adw::PreferencesGroup::builder()
         .title(i18n::t("about_group"))

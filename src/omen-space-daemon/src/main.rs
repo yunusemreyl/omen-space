@@ -22,6 +22,7 @@ mod power_automation;
 mod rapl_baseline;
 mod rgb;
 mod ryzen;
+mod settings_backup;
 mod sysmon;
 mod undervolt;
 mod wmi_diagnostics;
@@ -45,6 +46,7 @@ fn attach_services<'a>(
     undervolt_service: &undervolt::UndervoltService,
     ryzen_service: &ryzen::RyzenService,
     game_auto: &game_automation::GameAutomationService,
+    settings_service: &settings_backup::SettingsService,
 ) -> zbus::Result<Builder<'a>> {
     builder
         .name("org.hp.omen")?
@@ -56,7 +58,8 @@ fn attach_services<'a>(
         .serve_at("/org/hp/omen/Platform", platform_service.clone())?
         .serve_at("/org/hp/omen/Undervolt", undervolt_service.clone())?
         .serve_at("/org/hp/omen/Ryzen", ryzen_service.clone())?
-        .serve_at("/org/hp/omen/AppProfiles", game_auto.clone())
+        .serve_at("/org/hp/omen/AppProfiles", game_auto.clone())?
+        .serve_at("/org/hp/omen/Settings", settings_service.clone())
 }
 
 #[tokio::main]
@@ -114,6 +117,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     game_auto.start_monitor();
     game_auto.start_gamemode_monitor();
 
+    let settings_service = settings_backup::SettingsService::new(power_service.clone());
+
     let power_auto = power_automation::PowerAutomationService::new(power_service.clone());
     power_auto.start_monitor();
 
@@ -128,6 +133,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &undervolt_service,
         &ryzen_service,
         &game_auto,
+        &settings_service,
     )?
     .build()
     .await
@@ -149,6 +155,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 &undervolt_service,
                 &ryzen_service,
                 &game_auto,
+                &settings_service,
             )?
             .build()
             .await?

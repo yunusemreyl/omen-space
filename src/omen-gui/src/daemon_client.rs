@@ -251,6 +251,31 @@ pub async fn get_game_mode_trigger_async() -> Result<String, Box<dyn std::error:
     Ok(proxy.get_game_mode_trigger().await?)
 }
 
+/// Settings backup: the daemon's settings bundle (JSON).
+pub async fn export_settings_async() -> Result<String, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = SettingsProxy::new(&conn).await.map_err(|e| e.to_string())?;
+    proxy.export_settings().await.map_err(settings_error_text)
+}
+
+/// Settings backup: validate and apply a bundle. Returns the daemon's JSON report.
+pub async fn import_settings_async(bundle: String, include_tuning: bool) -> Result<String, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = SettingsProxy::new(&conn).await.map_err(|e| e.to_string())?;
+    proxy
+        .import_settings(&bundle, include_tuning)
+        .await
+        .map_err(settings_error_text)
+}
+
+/// The daemon's own message for a refused import, not zbus's wrapper text.
+fn settings_error_text(e: zbus::Error) -> String {
+    match e {
+        zbus::Error::MethodError(_, Some(msg), _) => msg,
+        other => other.to_string(),
+    }
+}
+
 pub fn set_game_mode_trigger_sync(
     enabled: bool,
     power_profile: &'static str,

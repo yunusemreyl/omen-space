@@ -1,6 +1,8 @@
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use clap::Subcommand;
-use omen_types::PlatformProxy;
+use omen_types::settings_backup as backup;
+use omen_types::{PlatformProxy, SettingsProxy};
+use std::path::PathBuf;
 use zbus::Connection;
 
 #[derive(Subcommand, Debug, Clone)]
@@ -50,12 +52,34 @@ pub enum SystemCommand {
     ApplyUpdate,
     /// Clear page cache memory
     CleanMemory,
+    /// Back up every OMEN Space setting to one file
+    ExportSettings {
+        /// Output file ("-" for stdout). Default: omen-space-settings-<board>-<date>.json
+        file: Option<PathBuf>,
+    },
+    /// Restore settings from a backup file (the daemon restarts to apply them)
+    ImportSettings {
+        file: PathBuf,
+        /// Keep this laptop's undervolt, TCC offset and power limits even when the
+        /// backup comes from the same laptop and CPU
+        #[arg(long)]
+        no_tuning: bool,
+        /// Do not restore the GUI preferences and fan/keyboard presets
+        #[arg(long)]
+        no_user: bool,
+    },
 }
 
 pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
     let proxy = PlatformProxy::new(conn).await?;
 
     match cmd {
+        SystemCommand::ExportSettings { file } => export_settings(conn, file.as_deref()).await?,
+        SystemCommand::ImportSettings {
+            file,
+            no_tuning,
+            no_user,
+        } => import_settings(conn, file, !*no_tuning, !*no_user).await?,
         SystemCommand::Info => {
             let res = proxy.get_hardware_dump_json().await?;
             println!("{}", res);
@@ -229,5 +253,119 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+async fn export_settings(conn: &Connection, file: Option<&std::path::Path>) -> Result<()> {
+    let settings = SettingsProxy::new(conn).await?;
+    let text = settings
+        .export_settings()
+        .await
+        .context("the daemon could not export its settings")?;
+    let mut bundle: serde_json::Value =
+        serde_json::from_str(&text).context("the daemon returned an invalid backup")?;
+    if let Some(dir) = backup::user_config_dir() {
+        backup::add_user_settings(&mut bundle, &dir);
+    }
+    let out = serde_json::to_string_pretty(&bundle)?;
+
+    if file.is_some_and(|f| f.as_os_str() == "-") {
+        println!("{}", out);
+        return Ok(());
+    }
+    let path = file
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(backup::default_file_name(&bundle)));
+    std::fs::write(&path, out).with_context(|| format!("could not write {}", path.display()))?;
+    let (_, summary) =
+        backup::summarize(&serde_json::to_string(&bundle)?).map_err(anyhow::Error::msg)?;
+    println!("Settings saved to {}", path.display());
+    println!("  includes: {}", summary.sections.join(", "));
+    for note in bundle["notes"].as_array().into_iter().flatten() {
+        println!("  note: {}", note.as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+async fn import_settings(
+    conn: &Connection,
+    file: &std::path::Path,
+    include_tuning: bool,
+    include_user: bool,
+) -> Result<()> {
+    let text = std::fs::read_to_string(file)
+        .with_context(|| format!("could not read {}", file.display()))?;
+    let (bundle, summary) =
+        backup::summarize(&text).map_err(|e| anyhow::anyhow!("{}: {}", file.display(), e))?;
+    println!(
+        "Importing settings from {} ({}), OMEN Space {}{}",
+        if summary.product.is_empty() {
+            "an unknown laptop"
+        } else {
+            &summary.product
+        },
+        if summary.board_id.is_empty() {
+            "?"
+        } else {
+            &summary.board_id
+        },
+        if summary.app_version.is_empty() {
+            "?"
+        } else {
+            &summary.app_version
+        },
+        if summary.created.is_empty() {
+            String::new()
+        } else {
+            format!(", saved {}", summary.created)
+        },
+    );
+
+    let settings = SettingsProxy::new(conn).await?;
+    let report = match settings.import_settings(&text, include_tuning).await {
+        Ok(r) => r,
+        Err(zbus::Error::MethodError(_, Some(msg), _)) => bail!("import refused: {}", msg),
+        Err(e) => return Err(e).context("the daemon could not import the settings"),
+    };
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap_or_default();
+
+    let names = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect()
+    };
+    println!("  restored: {}", names(&report["imported"]).join(", "));
+    for s in report["skipped"].as_array().into_iter().flatten() {
+        println!(
+            "  skipped {}: {}",
+            s["section"].as_str().unwrap_or("?"),
+            s["reason"].as_str().unwrap_or("")
+        );
+    }
+
+    if include_user {
+        match backup::user_config_dir().map(|dir| backup::restore_user_settings(&bundle, &dir)) {
+            Some(Ok(keys)) if !keys.is_empty() => {
+                println!(
+                    "  restored for this user: {} (reopen OMEN Space to see them)",
+                    keys.join(", ")
+                );
+            }
+            Some(Err(e)) => println!("  could not restore the GUI preferences/presets: {}", e),
+            _ => {}
+        }
+    }
+
+    println!(
+        "  previous settings saved in {}",
+        report["backup"].as_str().unwrap_or("(unknown)")
+    );
+    if report["restarting"].as_bool().unwrap_or(false) {
+        println!("The daemon is restarting to apply them.");
+    } else {
+        println!("Restart the daemon (omen-space-daemon) to apply them.");
+    }
     Ok(())
 }

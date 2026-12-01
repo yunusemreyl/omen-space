@@ -20,6 +20,22 @@ pub struct FanConfig {
     pub zero_pct_manual_pwm: bool,
 }
 
+impl FanConfig {
+    /// Settings backup: parse an imported `fan_config.json` section.
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        if !matches!(
+            cfg.fan_mode.as_str(),
+            "auto" | "custom" | "performance" | "max" | "ec"
+        ) {
+            return Err(format!("unknown fan mode '{}'", cfg.fan_mode));
+        }
+        serde_json::to_value(cfg).map_err(|e| e.to_string())
+    }
+}
+
 impl Default for FanConfig {
     fn default() -> Self {
         Self {

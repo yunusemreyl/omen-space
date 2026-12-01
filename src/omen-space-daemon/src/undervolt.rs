@@ -133,7 +133,7 @@ fn ensure_msr_module() {
 // ── Config ─────────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-struct UndervoltConfig {
+pub(crate) struct UndervoltConfig {
     offsets: HashMap<String, i32>,
     tcc_offset: i32,
     pending_confirmation: bool,
@@ -154,6 +154,17 @@ impl Default for UndervoltConfig {
 }
 
 impl UndervoltConfig {
+    /// Settings backup: parse an imported `undervolt.json` section. Offsets in a
+    /// backup were confirmed on the machine that exported them, so the crash
+    /// guard flag is cleared (otherwise the next start would zero them again).
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mut cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        cfg.pending_confirmation = false;
+        serde_json::to_value(cfg).map_err(|e| e.to_string())
+    }
+
     fn load() -> Self {
         if let Ok(data) = std::fs::read_to_string(CONFIG_PATH) {
             serde_json::from_str(&data).unwrap_or_default()

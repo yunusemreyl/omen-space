@@ -51,17 +51,27 @@ impl GameModeConfig {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str::<Self>(&s).ok())
-            .map(|mut c| {
-                // Never trust a hand-edited file with values the switchers reject.
-                c.power_profile = canonical_power_profile(&c.power_profile)
-                    .unwrap_or("performance")
-                    .to_string();
-                c.fan_mode = canonical_fan_mode(&c.fan_mode)
-                    .unwrap_or("auto")
-                    .to_string();
-                c
-            })
+            .map(Self::sanitized)
             .unwrap_or_default()
+    }
+
+    /// Never trust a hand-edited (or imported) file with values the switchers reject.
+    fn sanitized(mut self) -> Self {
+        self.power_profile = canonical_power_profile(&self.power_profile)
+            .unwrap_or("performance")
+            .to_string();
+        self.fan_mode = canonical_fan_mode(&self.fan_mode)
+            .unwrap_or("auto")
+            .to_string();
+        self
+    }
+
+    /// Settings backup: parse an imported `gamemode_trigger.json` section.
+    pub(crate) fn validate_backup_section(
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let cfg: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        serde_json::to_value(cfg.sanitized()).map_err(|e| e.to_string())
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
