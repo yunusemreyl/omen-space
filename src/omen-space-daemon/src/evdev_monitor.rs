@@ -137,8 +137,11 @@ impl EvdevMonitor {
                     else {
                         return;
                     };
-                    let Ok(async_fd) = AsyncFd::new(file) else {
-                        return;
+                    // SAFETY: `file` is an owned `std::fs::File` opened with `O_NONBLOCK`, so its
+                    // fd stays open and valid for the lifetime of the `AsyncFd<std::fs::File>`.
+                    let async_fd = match unsafe { AsyncFd::register(file) } {
+                        Ok(fd) => fd,
+                        Err(_) => return,
                     };
                     info!("EvdevMonitor: listening to raw events on {:?}", path);
                     let event_size = std::mem::size_of::<libc::input_event>();
