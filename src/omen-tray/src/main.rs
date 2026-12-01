@@ -4,6 +4,7 @@ mod overlay_proc;
 use i18n::t;
 use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
 use ksni::MenuItem;
+use ksni::TrayMethods;
 use log::{error, info, warn};
 use omen_types::*;
 use std::process::Command;
@@ -721,8 +722,8 @@ async fn main() {
         }
     });
 
-    // Wait until org.kde.StatusNotifierWatcher is responsive so ksni 0.2.2
-    // does not panic on a 1-second D-Bus NoReply timeout during login.
+    // Wait until org.kde.StatusNotifierWatcher is responsive before registering
+    // the tray item during desktop login.
     wait_for_status_notifier_watcher().await;
 
     let initial_power = fetch_power_profile()
@@ -745,17 +746,16 @@ async fn main() {
         battery_info: initial_bat,
     };
 
-    let service = ksni::TrayService::new(tray);
-    let handle = service.handle();
-
-    // Spawn ksni on a dedicated permanent OS thread so it runs its blocking
-    // event loop indefinitely without blocking the Tokio runtime executor.
-    std::thread::Builder::new()
-        .name("ksni-tray".into())
-        .spawn(move || {
-            service.spawn();
-        })
-        .expect("Failed to spawn tray service thread");
+    let tray_builder = tray.assume_sni_available(true);
+    let handle = match tray_builder.spawn().await {
+        Ok(handle) => handle,
+        Err(e) => {
+            error!("Failed to spawn tray service: {}", e);
+            // Keep the OMEN hotkey listener task alive even if tray setup fails.
+            std::future::pending::<()>().await;
+            return;
+        }
+    };
 
     // Main background update loop for refreshing tray tooltip/status states
     loop {
@@ -765,7 +765,7 @@ async fn main() {
         let g = fetch_gpu_info().await;
         let b = fetch_battery_info().await;
         if p.is_some() || f.is_some() || g.is_some() || b.is_some() {
-            handle.update(|tray| {
+            let fut = handle.update(|tray| {
                 if let Some(new_p) = p {
                     tray.power_profile = new_p;
                 }
@@ -781,6 +781,7 @@ async fn main() {
                     tray.battery_info = new_b;
                 }
             });
+            let _ = fut.await;
         }
     }
 }
