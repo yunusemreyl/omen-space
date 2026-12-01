@@ -10,7 +10,7 @@ zbus = { version = "4.3.1", features = ["tokio"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
-comfy-table = "7.1"
+comfy-table = "8.0"
 crossterm = "0.27.0"
 shlex = "2.0"
 chrono = "0.4.45"
