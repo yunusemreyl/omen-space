@@ -2461,7 +2461,7 @@ mod regression_rgb {
         );
         // Verify last 9 LED pages (65-byte Primax packets, payload bytes 5..65) are all zero.
         let tail_pages = &flushed[flushed.len() - 9 * 65..];
-        for pkt in tail_pages.chunks_exact(65) {
+        for pkt in tail_pages.as_chunks::<65>().0 {
             assert!(
                 pkt[5..65].iter().all(|&b| b == 0),
                 "retried off-frame must clear all LEDs to 0, got {:?}",
