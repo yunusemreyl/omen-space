@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v2.6.2-e11d48?style=flat-square" alt="Release v2.6.2" />
+      <img src="https://img.shields.io/badge/Release-v2.6.3-e11d48?style=flat-square" alt="Release v2.6.3" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPL--3.0-10b981?style=flat-square" alt="License" />
@@ -131,7 +131,17 @@ sudo ./setup.sh uninstall   # Remove daemon, UI, and DKMS modules cleanly
 
 ---
 
-## What's New in v2.6.2
+## What's New in v2.6.3
+
+- **Left-Sidebar Update Notification (`#427`):** `omen-gui` checks GitHub updates asynchronously in the background and surfaces a quiet notification in the left sidebar whenever a new version or commit is published; clicking navigates directly to **Settings → Updates** and syncs across manual refreshes, post-update completion, and language switches (TR/EN/ES).
+- **Settings Backup & Restore (`#420`, `#421`):** Export and import all daemon settings, GUI preferences, and fan/keyboard presets in one JSON file via **Settings → Backup & Restore**, `omen-cli system export-settings|import-settings`, or D-Bus `org.hp.omen.Settings`, with schema validation, CPU/board gating for tuning, and atomic pre-import backups.
+- **Feral GameMode Trigger & App Profile Fixes (`#410`, `#413`, `#414`):** Automatically switches power profile and fan mode while games run under `gamemoded` (`omen-space-daemon --gamemode-watch`, `omen-cli power gamemode`, PPD governor conflict protection) and fixes App Profile `"Eco"` / fan mode label mapping.
+- **Driver Safety Guard, Updater Repair, `uleds` Sync & Battery `hold` Fallback (`#405`–`#408`):** Build-first kernel driver upgrades with **Settings → Updates → Repair**, `uleds` desktop keyboard backlight sync, live `cTGP`/`Boost` reporting in `omen-cli fetch`, and safe `auto` shutdown fallback when `hold` (`0x2B`) is rejected.
+- **`8EDD` 0W PL1/PL2 & `platform-profile` Fix, `8D88` Startup Optimization, `88F7` / `8C2F` Boards, AMD dGPU & RGB Fixes (`#404`, `#409`, `#412`, `#415`, `#416`, `#428`):** Prevents `8EDD`/`8EEC`/`8EEF` `0x29`/`0x00` 0W CPU caps, skips directory `platform-profile` nodes, caches battery capability & GUI specs (`8D88` ~18 s startup fix), verifies OMEN `88F7` and Victus `8C2F`, detects discrete AMD GPUs safely without waking D3cold, and fixes Reactive retry, Primax `hw_effects` release, and `Starlight`/`Raindrop`/`Ripple` patterns.
+
+---
+
+## Previously in v2.6.2
 
 - **Performance Page Power Sync & Opt-In Battery Eco Switching (`#398`):** Moved AC/battery switching directly onto the **Performance** page as **Sync with Battery Status** (now opt-in / off by default so unplugging never unexpectedly throttles manual setups) alongside **Sync with System Power Management** (`SetSystemPowerSync`, `omen-cli power system-sync on|off`). When `TLP` or `auto-cpufreq` is active or enabled on the host, the system-sync switch automatically hides and displays which manager controls system power.
 - **Native Hardware `LampArray` Grid Effect Rendering & Column Fix (`#401`):** Software RGB effects now render natively onto the physical `LampArray` `(x, y)` row/column grid (`build_lamp_grid`, `compute_point_effect_rgb`) instead of quantizing through the fixed 104-slot `KEY_COORDS` map, eliminating the two dead columns on OMEN MAX 16 (`8D88`, 120 lamps in 6×20) and fixing the 104-slot `KEY_COORDS` `.5` rounding column holes (`[15, 17, 19]`).
@@ -144,16 +154,6 @@ sudo ./setup.sh uninstall   # Remove daemon, UI, and DKMS modules cleanly
 
 - **Ultra-Low-CPU Smooth RGB Engine & Preview:** Unified daemon RGB streaming (`rgb_engine_loop`) with `tokio::sync::Notify` zero-CPU idle parking (including `reactive`/`ripple` between keypresses), wall-clock `dt` pacing, stack-allocated `render_per_key_rgb`, precomputed `LampArray` slot mapping + dirty HID diffing (`R_RANGE`/`R_MULTI`), single-open `O_NONBLOCK` HID batching across Darfon/Primax/HP backends, and 40 FPS GUI RGB Studio preview with cached Cairo glyph extents and continuous speed-slider phase updates (`~59.8 µs/frame` / `<0.18%` of 1 CPU core at 30 FPS in `--release`).
 - **Configurable AC / Battery Switching & Full AC Performance Restore (`#398`):** Added **Auto-Switch Profile on AC / Battery** toggle (`Settings -> Performance`, `omen-cli power auto-switch on|off`, `SetAcAutoSwitch` D-Bus), saved and restored the user's pre-battery profile on AC reconnect instead of overriding unconditionally, added CPU `energy_performance_preference` (EPP) & RAPL baseline restore on AC attach, added `power-profiles-daemon` `performance -> balanced` fallback, and updated `hp-wmi.c` so Victus-S `PL1/PL2` defaults are restored cleanly on both `Balanced` and `Performance`.
-
----
-
-## Previously in v2.6.0
-
-- **Saved Per-Key RGB Colour Presets (`#397`):** Save, load, overwrite, and delete named custom 104-key layouts (`~/.config/omenspace/key_presets.json`) directly in RGB Studio with live edit tracking, animation stop on preset load, and full TR/EN/ES localization (contributed by [@Dmitriy-Romanov](https://github.com/Dmitriy-Romanov)).
-- **Ultra-Low-Latency Primax Reactive & Ripple RGB (`#385`):** Added instant `evdev` keypress wakeup to the daemon animation loop, single-open HID batching with dirty-page diffing (cutting USB bus traffic from 10 reports/frame down to 1–3 changed pages on `0461:4F03`), and full **Effect Speed** slider scaling for `Reactive` and `Ripple`.
-- **Verified Power Profile Switching & UMA Diagnostics (`#396`):** Excluded `amd-pmf` from OMEN profile detection, added sysfs readback verification on `platform_profile` / `thermal_profile`, surfaced loud D-Bus errors with UMA (`gpu_mux_mode=3`) firmware guidance, and reverted GUI / tray / overlay active buttons automatically when hardware rejects a switch.
-- **OMEN 16-wf1xxx (`8C76`/`8C77`/`8C78`) Thermal Stability & Anti-Oscillation (`#395`):** Eliminated `power-profiles-daemon` feedback oscillation and 1 Hz idle `pwm1_enable` / `platform_profile` rewrites; delegated `Auto` fan mode on `8C77`-family boards to native EC firmware (`prefer_ec_auto_fan`) + `hp-wmi` `PWM_MODE_AUTO` / `PWM_MODE_MAX` fixes so EC `0x06` never latches fans at 6000 RPM.
-- **Instant Fan Dust Cleaning Stop Override (`#364`, `#385`) & Single-Zone Clamp (`#369`):** Added a **Stop & Restore Auto** cancel button (`CancelFanCleaning`) inside the Diagnostics cleaning modal and enforced `rgb_zone_count = 1` clamping in `omen-rgb-keyboard` hardware detection.
 
 ---
 
