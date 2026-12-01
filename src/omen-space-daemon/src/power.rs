@@ -58,11 +58,16 @@ impl PowerSysfsPaths {
     }
 
     pub fn platform_profile_candidates(&self, io: &dyn PowerSysfsIo) -> Vec<PathBuf> {
-        let mut out = vec![
-            self.acpi_platform_profile.clone(),
-            self.hp_wmi_platform_profile.clone(),
-            self.hp_wmi_platform_profile_hyphen.clone(),
-        ];
+        let mut out = Vec::new();
+        for p in [
+            &self.acpi_platform_profile,
+            &self.hp_wmi_platform_profile,
+            &self.hp_wmi_platform_profile_hyphen,
+        ] {
+            if io.exists(p) {
+                out.push(p.clone());
+            }
+        }
         if let Some(hp_class) = find_hp_class_platform_profile(&self.class_platform_profile_dir, io)
         {
             if !out.contains(&hp_class) {
@@ -110,7 +115,7 @@ pub struct RealSysfsIo;
 
 impl PowerSysfsIo for RealSysfsIo {
     fn exists(&self, path: &Path) -> bool {
-        path.exists()
+        path.is_file()
     }
 
     fn read_trimmed(&self, path: &Path) -> std::io::Result<String> {
@@ -179,12 +184,7 @@ async fn read_gpu_boost_state() -> (Option<bool>, Option<bool>) {
 /// read either hangs or returns an I/O error — in that case we must NOT send
 /// further WMI commands or we make the freeze worse.
 async fn acpi_is_healthy_at(paths: &PowerSysfsPaths, io: Arc<dyn PowerSysfsIo>) -> bool {
-    let check_paths = [
-        paths.acpi_platform_profile.clone(),
-        paths.hp_wmi_platform_profile.clone(),
-        paths.hp_wmi_platform_profile_hyphen.clone(),
-    ];
-    for p in check_paths {
+    for p in paths.platform_profile_candidates(io.as_ref()) {
         if !io.exists(&p) {
             continue;
         }
@@ -2015,6 +2015,63 @@ pub(crate) mod tests {
             io.read_trimmed(&paths.acpi_platform_profile).unwrap(),
             "low-power"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn real_sysfs_io_skips_hp_wmi_platform_profile_directory_and_writes_acpi_profile() {
+        let dir = std::env::temp_dir().join(format!("omen-power-614-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = mock_paths(&dir);
+
+        // Linux 6.14+: /sys/devices/platform/hp-wmi/platform-profile is a directory.
+        let hp_sub = paths
+            .hp_wmi_platform_profile_hyphen
+            .join("platform-profile-0");
+        std::fs::create_dir_all(&hp_sub).unwrap();
+        std::fs::write(hp_sub.join("profile"), "balanced\n").unwrap();
+
+        // /sys/class/platform-profile exposes hp-wmi (and amd-pmf which must be ignored).
+        let hp_class_dir = paths.class_platform_profile_dir.join("platform-profile-0");
+        let amd_class_dir = paths.class_platform_profile_dir.join("platform-profile-1");
+        std::fs::create_dir_all(&hp_class_dir).unwrap();
+        std::fs::create_dir_all(&amd_class_dir).unwrap();
+        std::fs::write(hp_class_dir.join("name"), "hp-wmi\n").unwrap();
+        std::fs::write(hp_class_dir.join("profile"), "balanced\n").unwrap();
+        std::fs::write(amd_class_dir.join("name"), "amd-pmf\n").unwrap();
+        std::fs::write(amd_class_dir.join("profile"), "low-power\n").unwrap();
+
+        // /sys/firmware/acpi/platform_profile is absent initially: health check must still pass
+        // instead of failing with EISDIR on the hp-wmi/platform-profile directory.
+        assert!(!RealSysfsIo.exists(&paths.hp_wmi_platform_profile_hyphen));
+        assert!(acpi_is_healthy_at(&paths, Arc::new(RealSysfsIo)).await);
+
+        std::fs::create_dir_all(paths.acpi_platform_profile.parent().unwrap()).unwrap();
+        std::fs::write(&paths.acpi_platform_profile, "balanced\n").unwrap();
+        let choices_path = dir.join("acpi/platform_profile_choices");
+        std::fs::write(choices_path, "low-power balanced performance\n").unwrap();
+
+        let candidates = paths.platform_profile_candidates(&RealSysfsIo);
+        assert!(!candidates.contains(&paths.hp_wmi_platform_profile_hyphen));
+        assert!(candidates.contains(&paths.acpi_platform_profile));
+        assert!(candidates.contains(&hp_class_dir.join("profile")));
+        assert!(!candidates.contains(&amd_class_dir.join("profile")));
+
+        let svc = PowerService::new_with_paths(
+            dir.join("power.json"),
+            paths.clone(),
+            Arc::new(RealSysfsIo),
+            false,
+        )
+        .await
+        .unwrap();
+        let res = svc.set_profile_result("performance", false).await;
+        assert!(res.is_ok(), "must skip dir and write files: {:?}", res);
+        let acpi_val = std::fs::read_to_string(&paths.acpi_platform_profile).unwrap();
+        assert_eq!(acpi_val.trim(), "performance");
+        let class_val = std::fs::read_to_string(hp_class_dir.join("profile")).unwrap();
+        assert_eq!(class_val.trim(), "performance");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

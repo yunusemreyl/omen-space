@@ -500,4 +500,35 @@ mod tests {
         assert_eq!(board["fan_zone_count"].as_u64(), Some(2));
         assert_eq!(board["has_mux_switch"].as_bool(), Some(false));
     }
+
+    #[test]
+    fn board_88f7_verified_omen_17_ck0xxx() {
+        let json = boards_json();
+        let board = get_board(&json, "88F7")
+            .expect("Board 88F7 (OMEN 17-ck0xxx) must be in boards.json (#416)");
+        assert!(
+            is_verified(&json, "88F7"),
+            "Board 88F7 must appear in verified_boards (#416)"
+        );
+        assert_eq!(board["model_year"].as_u64(), Some(2021));
+        assert_eq!(board["family"].as_str(), Some("OMEN17"));
+        assert_eq!(board["fan_zone_count"].as_u64(), Some(2));
+        assert_eq!(board["supports_fan_control_wmi"].as_bool(), Some(true));
+        assert_eq!(board["supports_rpm_readback"].as_bool(), Some(true));
+        assert_eq!(board["has_mux_switch"].as_bool(), Some(true));
+        assert_eq!(board["supports_undervolt"].as_bool(), Some(true));
+        assert_eq!(board["supports_tcc_offset"].as_bool(), Some(true));
+        assert_eq!(board["supports_power_limits"].as_bool(), Some(true));
+        assert_eq!(board["has_four_zone_rgb"].as_bool(), Some(true));
+        assert_eq!(board["supports_battery_care"].as_bool(), Some(true));
+
+        let cap = crate::capabilities::detect(
+            "88F7",
+            "OMEN by HP Laptop 17-ck0xxx",
+            "11th Gen Intel Core i7-11800H",
+        );
+        assert_eq!(cap.product_id, "88F7");
+        assert!(cap.supports_undervolt);
+        assert!(cap.has_mux_switch);
+    }
 }

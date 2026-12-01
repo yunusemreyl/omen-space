@@ -923,9 +923,15 @@ impl RgbService {
                 last_lightbar_rgb = None;
             }
 
+            let release_primax_hw = !snap.dirty_state
+                && snap.hw_effects
+                && is_primax_mcu
+                && snap.hid_per_key.is_primax_mode_active();
+
             let has_blocking_work = snap.dirty_state
                 || snap.dirty_lightbar
                 || snap.save_config.is_some()
+                || release_primax_hw
                 || enter_per_key_brightness.is_some()
                 || mcu_to_send.is_some()
                 || per_key_to_write.is_some()
@@ -956,6 +962,8 @@ impl RgbService {
                         } else if dirty_lightbar {
                             Self::apply_lightbar_sync(hw, &hid_per_key, config, &mut lb_level);
                         }
+                    } else if release_primax_hw {
+                        hid_per_key.release_primax_to_hw();
                     }
 
                     if let Some(b) = enter_per_key_brightness {
@@ -970,12 +978,16 @@ impl RgbService {
                     } else {
                         None
                     };
-                    if let Some((lamp_frame, n)) = lamp_to_write {
-                        hid_per_key.write_lamparray_colors(&lamp_frame[..n]);
-                    }
-                    if let Some(frame) = per_key_to_write {
-                        hid_per_key.write_per_key_colors(&frame);
-                    }
+                    let lamp_ok = if let Some((lamp_frame, n)) = lamp_to_write {
+                        hid_per_key.write_lamparray_colors(&lamp_frame[..n])
+                    } else {
+                        true
+                    };
+                    let per_key_ok = if let Some(frame) = per_key_to_write {
+                        hid_per_key.write_per_key_colors(&frame)
+                    } else {
+                        true
+                    };
                     if let (Some((arr, zc)), Some(ref hw)) = (sysfs_to_write, &hw_opt) {
                         hw.write_zones_rgb(&arr[..zc]);
                     }
@@ -985,17 +997,29 @@ impl RgbService {
                     if let Some(cfg) = save_config {
                         cfg.save();
                     }
-                    (lb_level, mcu_sent_sig)
+                    (lb_level, mcu_sent_sig, lamp_ok, per_key_ok)
                 })
                 .await;
 
-                if let Ok((new_lb_level, sent_sig)) = res {
-                    if let Some(sig) = sent_sig {
-                        mcu_sig = Some(sig);
+                match res {
+                    Ok((new_lb_level, sent_sig, lamp_ok, per_key_ok)) => {
+                        if !lamp_ok {
+                            last_lamp_rgb = None;
+                        }
+                        if !per_key_ok {
+                            last_per_key_rgb = None;
+                        }
+                        if let Some(sig) = sent_sig {
+                            mcu_sig = Some(sig);
+                        }
+                        if new_lb_level != snap.last_lightbar_level {
+                            let mut g = inner.lock().await;
+                            g.last_lightbar_level = new_lb_level;
+                        }
                     }
-                    if new_lb_level != snap.last_lightbar_level {
-                        let mut g = inner.lock().await;
-                        g.last_lightbar_level = new_lb_level;
+                    Err(_) => {
+                        last_lamp_rgb = None;
+                        last_per_key_rgb = None;
                     }
                 }
             }
@@ -1005,11 +1029,11 @@ impl RgbService {
                 && if is_lamparray {
                     last_lamp_rgb
                         .as_ref()
-                        .is_none_or(|(arr, n)| arr[..*n].iter().all(|&c| c == (0, 0, 0)))
+                        .is_some_and(|(arr, n)| arr[..*n].iter().all(|&c| c == (0, 0, 0)))
                 } else {
                     last_per_key_rgb
                         .as_ref()
-                        .is_none_or(|f| f.iter().all(|&c| c == (0, 0, 0)))
+                        .is_some_and(|f| f.iter().all(|&c| c == (0, 0, 0)))
                 };
 
             if interactive_idle && !lb_streaming {
@@ -1119,7 +1143,6 @@ impl RgbService {
         let colors = &config.colors;
 
         if hid_per_key.is_available() {
-            hid_per_key.invalidate_cache();
             let primax_yield_hw = config.hw_effects && hid_per_key.is_primax_mcu();
             let mcu_anim_active = config.hw_effects
                 && power
@@ -1128,39 +1151,49 @@ impl RgbService {
                     .mcu_effect_for(mode, speed, &config.direction, colors)
                     .is_some();
             if primax_yield_hw {
-                // Yield hardware control to the keyboard's native Fn preset.
-            } else if config.hw_effects && hid_per_key.is_lamparray() && mcu_anim_active {
-                hid_per_key.release_lamparray();
-            } else if !power || brightness == 0 {
-                hid_per_key.send_enter_per_key_mode(0);
-                hid_per_key.set_zone_colors(&vec!["000000".to_string(); 8]);
-                hid_per_key.invalidate_cache();
+                // Yield hardware control to the keyboard's native Fn preset; release
+                // software mode once if previously activated so startup with hw_effects=true
+                // performs zero HID writes.
+                if hid_per_key.is_primax_mode_active() {
+                    hid_per_key.release_primax_to_hw();
+                } else {
+                    hid_per_key.invalidate_cache();
+                }
             } else {
-                hid_per_key.send_enter_per_key_mode(brightness);
-                if mode == "static" {
+                hid_per_key.invalidate_cache();
+                if config.hw_effects && hid_per_key.is_lamparray() && mcu_anim_active {
+                    hid_per_key.release_lamparray();
+                } else if !power || brightness == 0 {
+                    hid_per_key.send_enter_per_key_mode(0);
+                    hid_per_key.set_zone_colors(&vec!["000000".to_string(); 8]);
+                    hid_per_key.invalidate_cache();
+                } else {
+                    hid_per_key.send_enter_per_key_mode(brightness);
                     let scale = hid_per_key.is_lamparray() || hid_per_key.is_primax_mcu();
-                    let key_colors = static_colors_for_per_key(colors, brightness, scale);
-                    hid_per_key.write_per_key_colors(&key_colors);
-                } else if mode == "per_key_custom" {
-                    let scaler = if hid_per_key.is_lamparray() || hid_per_key.is_primax_mcu() {
-                        (brightness as f64 / 100.0).clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let key_colors: Vec<(u8, u8, u8)> = config
-                        .per_key_colors
-                        .iter()
-                        .take(HidPerKeyBackend::TOTAL_KEY_COUNT)
-                        .map(|hex| {
-                            let (r, g_c, b) = parse_hex_color(hex);
-                            (
-                                (r as f64 * scaler) as u8,
-                                (g_c as f64 * scaler) as u8,
-                                (b as f64 * scaler) as u8,
-                            )
-                        })
-                        .collect();
-                    hid_per_key.write_per_key_colors(&key_colors);
+                    if mode == "static" {
+                        let key_colors = static_colors_for_per_key(colors, brightness, scale);
+                        hid_per_key.write_per_key_colors(&key_colors);
+                    } else if mode == "per_key_custom" {
+                        let scaler = if scale {
+                            (brightness as f64 / 100.0).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let key_colors: Vec<(u8, u8, u8)> = config
+                            .per_key_colors
+                            .iter()
+                            .take(HidPerKeyBackend::TOTAL_KEY_COUNT)
+                            .map(|hex| {
+                                let (r, g_c, b) = parse_hex_color(hex);
+                                (
+                                    (r as f64 * scaler) as u8,
+                                    (g_c as f64 * scaler) as u8,
+                                    (b as f64 * scaler) as u8,
+                                )
+                            })
+                            .collect();
+                        hid_per_key.write_per_key_colors(&key_colors);
+                    }
                 }
             }
         }
@@ -2278,5 +2311,165 @@ mod regression_rgb {
             "streaming RGB pipeline CPU exceeds strict budget: {:.3}%",
             fps30_cpu_pct
         );
+    }
+
+    #[tokio::test]
+    async fn hw_effects_on_primax_releases_once_when_previously_active() {
+        let path = std::env::temp_dir().join(format!(
+            "omen-primax-release-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, []).unwrap();
+        let hid_per_key = Arc::new(HidPerKeyBackend::for_test(
+            vec![path.to_string_lossy().to_string()],
+            Some(0x4F03),
+            true,
+        ));
+        let inner = Arc::new(Mutex::new(RgbInner {
+            evdev_monitor: crate::evdev_monitor::EvdevMonitor::new(),
+            hw: RgbHardware {
+                driver_path: None,
+                is_new_driver: false,
+                zone_count: 0,
+                available: false,
+                board_id: "TEST".into(),
+            },
+            hid_per_key: hid_per_key.clone(),
+            config: RgbConfig {
+                hw_effects: false,
+                power: true,
+                mode: "static".to_string(),
+                ..Default::default()
+            },
+            last_lightbar_level: -1,
+            calibrating: false,
+            calibration_until: None,
+            wizard: Arc::new(crate::hid_wizard::HidPerKeyWizard::new()),
+            desktop_rgb: Arc::new(crate::desktop_rgb::DesktopRgbController::new()),
+            dirty_state: false,
+            dirty_lightbar: false,
+            dirty_save: false,
+            last_save_request: None,
+        }));
+
+        // Enter software per-key mode first.
+        RgbService::apply_state(inner.clone()).await;
+        assert!(hid_per_key.is_primax_mode_active());
+
+        // Transition to hw_effects=true: must emit one 0x09 0x00 release report and reset active state.
+        std::fs::write(&path, []).unwrap();
+        inner.lock().await.config.hw_effects = true;
+        RgbService::apply_state(inner.clone()).await;
+        let release_bytes = std::fs::read(&path).unwrap();
+        assert_eq!(release_bytes.len(), 65);
+        assert_eq!(&release_bytes[..6], &[0x00, 0x09, 0x00, 0x01, 0x00, 0x00]);
+        assert!(!hid_per_key.is_primax_mode_active());
+
+        // Subsequent apply with hw_effects=true must write nothing.
+        std::fs::write(&path, []).unwrap();
+        RgbService::apply_state(inner).await;
+        assert_eq!(std::fs::read(&path).unwrap().len(), 0);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn reactive_write_failure_retries_instead_of_parking_stuck_lit() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-rgb-retry-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hidraw");
+        std::fs::write(&path, []).unwrap();
+
+        let inner = Arc::new(Mutex::new(RgbInner {
+            evdev_monitor: crate::evdev_monitor::EvdevMonitor::new(),
+            hw: RgbHardware {
+                driver_path: None,
+                is_new_driver: false,
+                zone_count: 0,
+                available: false,
+                board_id: "TEST".into(),
+            },
+            hid_per_key: Arc::new(HidPerKeyBackend::for_test(
+                vec![path.to_string_lossy().to_string()],
+                Some(0x4F03),
+                true,
+            )),
+            config: RgbConfig {
+                mode: "reactive".to_string(),
+                speed: 100,
+                power: true,
+                brightness: 100,
+                hw_effects: false,
+                colors: vec!["FF0000".into(); 8],
+                ..Default::default()
+            },
+            last_lightbar_level: -1,
+            calibrating: false,
+            calibration_until: None,
+            wizard: Arc::new(crate::hid_wizard::HidPerKeyWizard::new()),
+            desktop_rgb: Arc::new(crate::desktop_rgb::DesktopRgbController::new()),
+            dirty_state: true,
+            dirty_lightbar: false,
+            dirty_save: false,
+            last_save_request: None,
+        }));
+        let wakeup = Arc::new(tokio::sync::Notify::new());
+        let handle = tokio::spawn(RgbService::rgb_engine_loop(inner.clone(), wakeup.clone()));
+
+        // Wait for initial zero frame so loop parks cleanly.
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        // Inject a keypress -> lit frame writes to file, then remove file to simulate a transient
+        // HID write failure right when the key decays back to black.
+        let (kx, ky) = super::key_layout::slot_coords(0);
+        let key_wakeup = {
+            let g = inner.lock().await;
+            g.evdev_monitor
+                .recent_keys
+                .lock()
+                .await
+                .push(crate::evdev_monitor::KeyEventInfo {
+                    x: kx,
+                    y: ky,
+                    timestamp: std::time::Instant::now(),
+                });
+            g.evdev_monitor.wakeup_handle()
+        };
+        key_wakeup.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+
+        // Remove the node while key decays (at speed=100, decay completes in < 170ms).
+        std::fs::remove_file(&path).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+
+        // Restore the node WITHOUT any new keypress or wakeup: because the off-frame write failed,
+        // the engine must NOT have parked and must retry and flush the all-off frame!
+        std::fs::write(&path, []).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let flushed = std::fs::read(&path).unwrap();
+        assert!(
+            flushed.len() >= 9 * 65,
+            "failed off-frame write must retry until black frame flushes, got {} bytes",
+            flushed.len()
+        );
+        // Verify last 9 LED pages (65-byte Primax packets, payload bytes 5..65) are all zero.
+        let tail_pages = &flushed[flushed.len() - 9 * 65..];
+        for pkt in tail_pages.as_chunks::<65>().0 {
+            assert!(
+                pkt[5..65].iter().all(|&b| b == 0),
+                "retried off-frame must clear all LEDs to 0, got {:?}",
+                &pkt[..8]
+            );
+        }
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

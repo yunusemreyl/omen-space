@@ -2841,6 +2841,20 @@ static int victus_s_set_cpu_pl1_pl2(u8 pl1, u8 pl2)
 	return ret;
 }
 
+/*
+ * On 8D2F and OMEN HyperX 8EDD/8EEC/8EEF firmware, WMI 0x29 with
+ * HP_POWER_LIMIT_DEFAULT (0x00) is interpreted literally as 0W rather than
+ * "restore defaults", locking CPU PL1/PL2 to 0 and clamping clocks to 400 MHz
+ * (#415).
+ */
+static bool hp_wmi_skip_pl_default_actualization(void)
+{
+	return dmi_match(DMI_BOARD_NAME, "8D2F") ||
+	       dmi_match(DMI_BOARD_NAME, "8EDD") ||
+	       dmi_match(DMI_BOARD_NAME, "8EEC") ||
+	       dmi_match(DMI_BOARD_NAME, "8EEF");
+}
+
 static int platform_profile_victus_s_get_ec(
 	enum platform_profile_option *profile)
 {
@@ -2958,7 +2972,7 @@ static int platform_profile_victus_s_set_ec(
 	if ((profile == PLATFORM_PROFILE_PERFORMANCE ||
 	     profile == PLATFORM_PROFILE_BALANCED) &&
 	    power_supply_is_system_supplied() > 0 &&
-	    !dmi_match(DMI_BOARD_NAME, "8D2F")) {
+	    !hp_wmi_skip_pl_default_actualization()) {
 		err = victus_s_set_cpu_pl1_pl2(HP_POWER_LIMIT_DEFAULT,
 					       HP_POWER_LIMIT_DEFAULT);
 		if (err < 0)
@@ -3099,7 +3113,7 @@ static int victus_s_powersource_event(struct notifier_block *nb,
 	 * unplugging to battery never invokes 0x29 on battery power.
 	 */
 	if (power_supply_is_system_supplied() > 0 &&
-	    !dmi_match(DMI_BOARD_NAME, "8D2F") &&
+	    !hp_wmi_skip_pl_default_actualization() &&
 	    (actual_profile == PLATFORM_PROFILE_PERFORMANCE ||
 	     actual_profile == PLATFORM_PROFILE_BALANCED)) {
 		pr_debug("Triggering CPU PL1/PL2 actualization\n");

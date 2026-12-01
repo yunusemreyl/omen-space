@@ -185,9 +185,16 @@ pub fn detect_backend() -> BackendKind {
     }
 }
 
+fn cached_hp_wmi_support(cache: &std::sync::OnceLock<bool>, probe: impl FnOnce() -> bool) -> bool {
+    *cache.get_or_init(probe)
+}
+
 pub fn hp_wmi_charge_mode_supported() -> bool {
-    Path::new(HP_WMI_BATTERY_CHARGE_MODE_PATH).exists()
-        && HpWmiSysfsBackend::system().is_supported()
+    static HP_WMI_CHARGE_MODE_SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_hp_wmi_support(&HP_WMI_CHARGE_MODE_SUPPORTED, || {
+        Path::new(HP_WMI_BATTERY_CHARGE_MODE_PATH).exists()
+            && HpWmiSysfsBackend::system().is_supported()
+    })
 }
 
 pub fn read_sysfs_battery_reading() -> Option<BatteryReading> {
@@ -746,5 +753,41 @@ mod tests {
         assert_eq!(lim.on_shutdown(high, &c, &mut fw), None);
         assert!(!lim.hold_rejected);
         assert!(fw.calls.is_empty());
+    }
+
+    #[test]
+    fn hp_wmi_backend_is_supported_stays_uncached_for_temp_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-bat-limit-support-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = dir.join("battery_charge_mode");
+        let backend = HpWmiSysfsBackend { path: node.clone() };
+
+        assert!(!backend.is_supported());
+        std::fs::write(&node, "auto\n").unwrap();
+        assert!(backend.is_supported());
+        std::fs::write(&node, "no_battery\n").unwrap();
+        assert!(!backend.is_supported());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_hp_wmi_support_probes_only_once() {
+        let lock = std::sync::OnceLock::new();
+        let mut calls = 0u32;
+        assert!(cached_hp_wmi_support(&lock, || {
+            calls += 1;
+            true
+        }));
+        assert!(cached_hp_wmi_support(&lock, || {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 1);
     }
 }

@@ -3511,6 +3511,40 @@
             "supports_battery_care": true,
             "linux_assessment": null,
             "notes": "Added for Issues #399 / #402 — Victus by HP Gaming Laptop 15-fb2xxx (AMD Ryzen 5 7535HS with Radeon Graphics, BIOS F.10). Dual-fan WMI RPM/PWM and single-zone keyboard backlight."
+        },
+        {
+            "product_id": "88F7",
+            "model_name": "OMEN by HP Laptop 17-ck0xxx (88F7)",
+            "model_year": 2021,
+            "family": "OMEN17",
+            "supports_fan_control_wmi": true,
+            "supports_fan_control_ec": false,
+            "supports_fan_curves": true,
+            "supports_independent_fan_curves": true,
+            "supports_rpm_readback": true,
+            "fan_zone_count": 2,
+            "max_fan_speed_percent": 100,
+            "min_fan_speed_percent": 0,
+            "supports_performance_modes": true,
+            "performance_modes": [
+                "Default",
+                "Performance",
+                "Cool"
+            ],
+            "allow_decoupled_wmi_thermal_policy_fallback": false,
+            "has_mux_switch": true,
+            "supports_gpu_power_boost": true,
+            "supports_advanced_optimus": false,
+            "has_keyboard_backlight": true,
+            "has_four_zone_rgb": true,
+            "has_per_key_rgb": false,
+            "has_light_bar": false,
+            "supports_undervolt": true,
+            "supports_tcc_offset": true,
+            "supports_power_limits": true,
+            "supports_battery_care": true,
+            "linux_assessment": null,
+            "notes": "Verified in Issue #416 — OMEN by HP Laptop 17-ck0xxx (i7-11800H + RTX 3070, BIOS F.50). Dual-fan WMI RPM/PWM (6000 RPM max), GPU MUX (gpu_mux_mode/graphics_mode), cool/balanced/performance profiles, i7-11800H undervolt/TCC/power limits, RGB, and battery care."
         }
     ],
     "verified_boards": [
@@ -3602,7 +3636,8 @@
         "8DCF",
         "8D42",
         "8EDF",
-        "8D07"
+        "8D07",
+        "88F7"
     ],
     "wmaa_abort_prone_boards": [
         "8C75",
