@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **GUI toasts were never shown:** the main window's content was the `adw::ToolbarView` itself, so `debug_center::show_toast` found no `adw::ToastOverlay` and silently dropped every message ("Full system dump copied to clipboard", "Command copied to clipboard", the daemon restart result). The view is now wrapped in an `adw::ToastOverlay` (new `omen-gui/src/toast.rs`, `toast::show(window, msg)` for any page), and the unverified-board banner finds the toolbar inside it.
+- **"Backup & Restore" settings group title (EN):** the title is parsed as Pango markup, so the bare `&` made GTK reject it (`Gtk-WARNING … Entity did not end with a semicolon`) and leave the group without a title; it is now escaped as `&amp;` like the other group titles.
+
 ## [2.6.3] - 2026-12-01
 
 ### Added

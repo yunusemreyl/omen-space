@@ -31,13 +31,7 @@ fn is_openrc_running() -> bool {
 }
 
 fn show_toast(window: &adw::ApplicationWindow, msg: &str) {
-    let toast = adw::Toast::new(msg);
-    toast.set_timeout(3);
-    if let Some(content) = window.content() {
-        if let Ok(overlay) = content.downcast::<adw::ToastOverlay>() {
-            overlay.add_toast(toast);
-        }
-    }
+    crate::toast::show(window, msg);
 }
 
 /// Detect conflicting power/thermal services across systemd, OpenRC, and generic init (#361, #373).

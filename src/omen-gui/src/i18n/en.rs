@@ -193,7 +193,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("gm_status_error", "Watcher unavailable — check the daemon log"),
     ("gm_status_override", "App Profile '{}' has priority right now"),
     ("dbus_err_ctx_gamemode", "Failed to update the GameMode trigger"),
-    ("backup_group", "Backup & Restore"),
+    ("backup_group", "Backup &amp; Restore"),
     ("backup_group_desc", "Save all OMEN Space settings to one file, or restore them after a reinstall or on another laptop."),
     ("backup_export", "Export Settings"),
     ("backup_export_sub", "Power, fans, RGB, battery, App Profiles, GameMode, interface and presets"),

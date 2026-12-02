@@ -1,6 +1,5 @@
 use gtk::prelude::*;
 use libadwaita as adw;
-use libadwaita::prelude::AdwApplicationWindowExt;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -20,6 +19,7 @@ mod mux;
 mod performance_control;
 mod settings;
 mod settings_backup_ui;
+mod toast;
 mod ui_scale;
 mod undervolt;
 mod updater;
@@ -242,10 +242,8 @@ fn build_ui(app: &adw::Application) {
             });
 
             // Insert banner above the main content
-            if let Some(content) = window.content() {
-                if let Ok(toolbar_view) = content.downcast::<adw::ToolbarView>() {
-                    toolbar_view.add_top_bar(&banner);
-                }
+            if let Some(toolbar_view) = toast::toolbar_view(&window) {
+                toolbar_view.add_top_bar(&banner);
             }
         }
     }
@@ -772,7 +770,7 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
         }
     });
 
-    window.set_content(Some(&toolbar_view));
+    toast::set_window_content(window, &toolbar_view);
     if target_page == "settings" {
         gtk::prelude::GtkWindowExt::set_focus(window, Some(&settings_row));
     }
