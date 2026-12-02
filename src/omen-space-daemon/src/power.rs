@@ -2254,7 +2254,11 @@ pub(crate) mod tests {
         std::fs::write(disabled_dir.join("constraint_0_power_limit_uw"), "0\n").unwrap();
         std::fs::write(disabled_dir.join("constraint_1_power_limit_uw"), "0\n").unwrap();
 
-        let roots = [msr_dir.as_path(), mmio_dir.as_path(), disabled_dir.as_path()];
+        let roots = [
+            msr_dir.as_path(),
+            mmio_dir.as_path(),
+            disabled_dir.as_path(),
+        ];
         assert!(recover_collapsed_rapl_in(&roots, 55, 95));
 
         assert_eq!(
