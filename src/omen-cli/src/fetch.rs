@@ -142,7 +142,10 @@ pub async fn run_live_dashboard(conn: &zbus::Connection) -> Result<()> {
                     let health_str = bat["health_pct"].as_f64().map(|h| format!("{:.0}%", h)).unwrap_or_else(|| "N/A".into());
                     let status_str = bat["status"].as_str().unwrap_or("Unknown");
                     let limit_str = if battery_limit < 100 { format!(" (Care: {}%)", battery_limit) } else { String::new() };
-                    format!("\x1b[1;36mBattery\x1b[0m: {}% [{}] | \x1b[1;36mHealth\x1b[0m: {}{}", charge, status_str, health_str, limit_str)
+                    {
+                        let time_str = crate::commands::system::battery_time_text(bat).map(|t| format!(" {}", t)).unwrap_or_default();
+                        format!("\x1b[1;36mBattery\x1b[0m: {}% [{}]{} | \x1b[1;36mHealth\x1b[0m: {}{}", charge, status_str, time_str, health_str, limit_str)
+                    }
                 } else {
                     format!("\x1b[1;36m{}\x1b[0m: {}% {}", crate::i18n::t("battery_care"), battery_limit, crate::i18n::t("limit"))
                 },
@@ -382,7 +385,10 @@ pub async fn print_omen_fetch(conn: &zbus::Connection) -> Result<()> {
             let health_str = bat["health_pct"].as_f64().map(|h| format!("{:.0}%", h)).unwrap_or_else(|| "N/A".into());
             let status_str = bat["status"].as_str().unwrap_or("Unknown");
             let limit_str = if battery_limit < 100 { format!(" (Care: {}%)", battery_limit) } else { String::new() };
-            format!("\x1b[1;36mBattery\x1b[0m: {}% [{}] | \x1b[1;36mHealth\x1b[0m: {}{}", charge, status_str, health_str, limit_str)
+            {
+                        let time_str = crate::commands::system::battery_time_text(bat).map(|t| format!(" {}", t)).unwrap_or_default();
+                        format!("\x1b[1;36mBattery\x1b[0m: {}% [{}]{} | \x1b[1;36mHealth\x1b[0m: {}{}", charge, status_str, time_str, health_str, limit_str)
+                    }
         } else {
             format!("\x1b[1;36m{}\x1b[0m: {}% {}", crate::i18n::t("battery_care"), battery_limit, crate::i18n::t("limit"))
         },

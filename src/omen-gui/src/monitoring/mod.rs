@@ -91,6 +91,23 @@ fn format_battery_status_short(status: omen_types::BatteryStatus) -> &'static st
     }
 }
 
+/// "2 h 15 min left", "45 min to full" or "1 h to 80%", or `None` when the
+/// daemon has no estimate (idle, full, held at the limit, older daemon).
+fn format_battery_time(bat: &omen_types::BatteryTelemetry) -> Option<String> {
+    let fmt =
+        |m: u32| omen_types::format_minutes(m, i18n::t("unit_hours"), i18n::t("unit_minutes"));
+    if let Some(m) = bat.time_to_empty_min {
+        return Some(i18n::t("bat_time_left").replace("{time}", &fmt(m)));
+    }
+    let m = bat.time_to_full_min?;
+    Some(match bat.charge_limit_pct.filter(|&l| l < 100) {
+        Some(lim) => i18n::t("bat_time_to_limit")
+            .replace("{time}", &fmt(m))
+            .replace("{pct}", &lim.to_string()),
+        None => i18n::t("bat_time_to_full").replace("{time}", &fmt(m)),
+    })
+}
+
 fn format_battery_tooltip(bat: &omen_types::BatteryTelemetry) -> Option<String> {
     let mut parts = Vec::new();
     if let (Some(now), Some(full)) = (bat.energy_now_wh, bat.energy_full_wh) {
@@ -483,9 +500,12 @@ pub fn build_telemetry_dock() -> gtk::Box {
                 .health_pct
                 .map(|h| format!(" · {:.0}%", h))
                 .unwrap_or_default();
+            let time_suffix = format_battery_time(bat)
+                .map(|t| format!(" · {}", t))
+                .unwrap_or_default();
             bat_val.set_label(&format!(
-                "{}% · {}{}",
-                bat.charge_pct, status, health_suffix
+                "{}% · {}{}{}",
+                bat.charge_pct, status, time_suffix, health_suffix
             ));
 
             let tip = format_battery_tooltip(bat);
@@ -1010,6 +1030,7 @@ pub fn build_monitor_page() -> gtk::Box {
     let (r_health, bat_health_val) = make_kv_row(i18n::t("battery_health"), "──");
     let (r_cycles, bat_cycles_val) = make_kv_row(i18n::t("bat_cycles"), "──");
     let (r_power, bat_power_val) = make_kv_row(i18n::t("bat_power"), "──");
+    let (r_time, bat_time_val) = make_kv_row(i18n::t("bat_time_row"), "──");
     let (r_src, bat_src_val) = make_kv_row(i18n::t("mon_power_source"), "──");
 
     bat_details.append(&r_health);
@@ -1017,6 +1038,8 @@ pub fn build_monitor_page() -> gtk::Box {
     bat_details.append(&r_cycles);
     bat_details.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     bat_details.append(&r_power);
+    bat_details.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    bat_details.append(&r_time);
     bat_details.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     bat_details.append(&r_src);
     bat_panel.append(&bat_details);
@@ -1296,6 +1319,7 @@ pub fn build_monitor_page() -> gtk::Box {
                 .map(|v| format!(" · {:.2} V", v))
                 .unwrap_or_default();
             bat_power_val.set_label(&format!("{}{}", pwr_str, volt_str));
+            bat_time_val.set_label(format_battery_time(bat).as_deref().unwrap_or("──"));
 
             let src_base = if bat.ac_online {
                 i18n::t("mon_ac_adapter")
