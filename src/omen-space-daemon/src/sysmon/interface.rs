@@ -344,8 +344,7 @@ fn build_unified_system_dump() -> String {
         "/sys/devices/platform/hp-wmi/gpu_tgp",
         "/sys/devices/platform/hp-wmi/gpu_ppab",
         "/sys/devices/platform/hp-wmi/thermal_profile",
-        "/sys/devices/platform/hp-omen-extra/all_zones",
-        "/sys/devices/platform/hp-omen-extra/lightbar",
+        "/sys/devices/platform/hp-omen-extra/win_lock",
     ] {
         let state = if std::path::Path::new(node).exists() {
             std::fs::read_to_string(node)
@@ -355,6 +354,37 @@ fn build_unified_system_dump() -> String {
             "missing".to_string()
         };
         report.push_str(&format!("- `{}`: {}\n", node, state));
+    }
+
+    // ── RGB LEDs (led-class-multicolor, #419 / #442) ─────────
+    report.push_str("\n## RGB LEDs (/sys/class/leds)\n\n");
+    let mut leds: Vec<String> = std::fs::read_dir("/sys/class/leds")
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.starts_with("hp::") || n.starts_with("omen::"))
+                .collect()
+        })
+        .unwrap_or_default();
+    leds.sort();
+    if leds.is_empty() {
+        report.push_str("- none (keyboard RGB uses the legacy platform attributes or HID)\n");
+    }
+    for name in leds {
+        let dir = std::path::Path::new("/sys/class/leds").join(&name);
+        let read = |f: &str| {
+            std::fs::read_to_string(dir.join(f))
+                .map(|v| v.trim().to_string())
+                .unwrap_or_else(|_| "-".to_string())
+        };
+        report.push_str(&format!(
+            "- `{}`: brightness {}/{}, multi_intensity `{}`\n",
+            name,
+            read("brightness"),
+            read("max_brightness"),
+            read("multi_intensity")
+        ));
     }
 
     // ── USB HID & RGB Discovery ──────────────────────────────
