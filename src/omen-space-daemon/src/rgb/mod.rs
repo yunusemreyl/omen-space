@@ -50,6 +50,13 @@ const PER_KEY_MAP_PATH: &str = "/root/.config/omen-space/per_key_map.json";
 const ULEDS_DEV: &str = "/dev/uleds";
 const ULEDS_BRIGHTNESS_PATH: &str = "/sys/class/leds/omen::kbd_backlight/brightness";
 
+/// A D-Bus brightness argument as a 0-100 percentage. Out-of-range values are
+/// rejected: casting a negative `i32` to `u32` used to wrap to a huge number,
+/// which the clamp then turned into 100 % instead of an error.
+pub(crate) fn brightness_percent(value: i32) -> Option<u32> {
+    (0..=100).contains(&value).then_some(value as u32)
+}
+
 /// Brightness the desktop should see: 0 when the keyboard is off.
 fn uleds_level(power: bool, brightness: u32) -> u32 {
     if power {
@@ -1378,10 +1385,13 @@ impl RgbService {
         if !VALID_DIRECTIONS.contains(&direction_str.as_str()) {
             return "FAIL".to_string();
         }
+        let Some(brightness) = brightness_percent(brightness_val) else {
+            return "FAIL".to_string();
+        };
         {
             let mut g = self.inner.lock().await;
             g.config.power = power_val;
-            g.config.brightness = (brightness_val as u32).clamp(0, 100);
+            g.config.brightness = brightness;
             g.config.direction = direction_str;
             g.dirty_state = true;
             g.dirty_save = true;
@@ -1427,12 +1437,16 @@ impl RgbService {
         mode_str: String,
         speed_val: i32,
     ) -> String {
+        let Some(brightness) = brightness_percent(brightness_val) else {
+            return "FAIL".to_string();
+        };
         {
             let mut g = self.inner.lock().await;
             g.config.lightbar_power = power_val;
-            g.config.lightbar_brightness = (brightness_val as u32).clamp(0, 100);
+            g.config.lightbar_brightness = brightness;
             g.config.lightbar_mode = mode_str;
-            g.config.lightbar_speed = (speed_val as u32).clamp(1, 100);
+            // Clamp before the cast: a negative i32 would wrap to a huge u32.
+            g.config.lightbar_speed = speed_val.clamp(1, 100) as u32;
             g.dirty_lightbar = true;
             g.dirty_save = true;
             g.last_save_request = Some(std::time::Instant::now());
@@ -1705,6 +1719,15 @@ pub async fn test_single_key_static(index: usize, r: u8, g: u8, b: u8) -> bool {
 #[cfg(test)]
 mod uleds_tests {
     use super::uleds_level;
+
+    #[test]
+    fn brightness_outside_0_to_100_is_rejected_not_wrapped() {
+        use super::brightness_percent;
+        assert_eq!(brightness_percent(0), Some(0));
+        assert_eq!(brightness_percent(100), Some(100));
+        assert_eq!(brightness_percent(-5), None);
+        assert_eq!(brightness_percent(101), None);
+    }
 
     #[test]
     fn off_publishes_zero_regardless_of_brightness() {

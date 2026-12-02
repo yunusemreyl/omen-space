@@ -685,7 +685,9 @@ async fn execute_input_command(input: &str, conn: &zbus::Connection) -> String {
             let color_arg = parts[1].to_lowercase();
             if let Some(r) = rgb {
                 if color_arg == "off" {
-                    match r.set_global(false, 0, "right").await {
+                    match crate::commands::rgb::set_global_keeping(&r, Some(false), None, None)
+                        .await
+                    {
                         Ok(_) => {
                             format!("[{}] \x1b[1;32m{}\x1b[0m", now, crate::i18n::t("rgb_off"))
                         }
@@ -697,7 +699,18 @@ async fn execute_input_command(input: &str, conn: &zbus::Connection) -> String {
                         ),
                     }
                 } else if color_arg == "on" {
-                    match r.set_global(true, 100, "right").await {
+                    // Turn on at the saved brightness, or 100 % if it was 0.
+                    let brightness = match r.get_state().await {
+                        Ok(s) => {
+                            Some(crate::commands::rgb::GlobalState::from_state_json(&s).brightness)
+                                .filter(|&b| b > 0)
+                                .or(Some(100))
+                        }
+                        Err(_) => Some(100),
+                    };
+                    match crate::commands::rgb::set_global_keeping(&r, Some(true), brightness, None)
+                        .await
+                    {
                         Ok(_) => format!("[{}] \x1b[1;32m{}\x1b[0m", now, crate::i18n::t("rgb_on")),
                         Err(e) => format!(
                             "[{}] \x1b[1;31m{} {}\x1b[0m",

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`omen-cli rgb set-global` always failed, and could turn the keyboard off:** the CLI's default `--direction right` is not a direction the daemon accepts (`ltr` / `rtl`), so the command printed `Response: FAIL` unless `--direction ltr` was given; and `--power` was a plain flag, so leaving it out sent "off". All three options are now optional and keep their current value when left out (`--power [on|off]`, `--brightness 0-100`, `--direction ltr|rtl`, with `right` / `left` accepted as aliases); invalid values are refused by the CLI, and a rejected change is reported as an error instead of `Response: FAIL`. The `fetch` console's `rgb on` / `rgb off` had the same direction bug (reporting success while nothing changed) and now go through the same path, keeping the brightness.
+- **RGB `SetGlobal` / `SetLightbarGlobal` brightness range:** values outside 0-100 are now rejected; a negative value used to wrap to a huge number and end up as 100 %. The lightbar speed is clamped before conversion for the same reason.
+
 ## [2.6.3] - 2026-12-01
 
 ### Added
