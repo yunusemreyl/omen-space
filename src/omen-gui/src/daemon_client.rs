@@ -780,8 +780,14 @@ pub fn set_power_limits_sync(pl1: i32, pl2: i32) {
 pub fn reset_power_limits_sync(pl1: i32, pl2: i32) {
     spawn_dbus(move |conn| async move {
         if let Ok(proxy) = PowerProxy::new(&conn).await {
-            if let Err(e) = proxy.set_power_limits(false, pl1, pl2).await {
-                notify_dbus_error(crate::i18n::t("dbus_err_ctx_rapl_reset"), &e).await;
+            match proxy.set_power_limits(false, pl1, pl2).await {
+                Ok(resp) if resp.starts_with("FAIL") => {
+                    notify_dbus_error(crate::i18n::t("dbus_err_ctx_rapl_reset"), &resp).await;
+                }
+                Err(e) => {
+                    notify_dbus_error(crate::i18n::t("dbus_err_ctx_rapl_reset"), &e).await;
+                }
+                _ => {}
             }
         }
     });

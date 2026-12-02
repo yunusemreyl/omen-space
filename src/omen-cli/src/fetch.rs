@@ -548,6 +548,9 @@ async fn execute_input_command(input: &str, conn: &zbus::Connection) -> String {
                     parts.get(2).and_then(|s| s.parse::<i32>().ok()),
                 ) {
                     match p.set_power_limits(true, pl1, pl2).await {
+                        Ok(resp) if resp.starts_with("FAIL") => {
+                            format!("[{}] \x1b[1;31mPower limits error: {}\x1b[0m", now, resp)
+                        }
                         Ok(_) => format!(
                             "[{}] \x1b[1;32m{}\x1b[0m",
                             now,

@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/Versi%C3%B3n-v2.6.3-e11d48?style=flat-square" alt="Versión v2.6.3" />
+      <img src="https://img.shields.io/badge/Versi%C3%B3n-v2.6.4-e11d48?style=flat-square" alt="Versión v2.6.4" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/Licencia-GPL--3.0-10b981?style=flat-square" alt="Licencia" />
@@ -87,9 +87,19 @@ curl -sSL https://raw.githubusercontent.com/yunusemreyl/omen-space/main/install.
 
 ---
 
-## Novedades en v2.6.3
+## Novedades en v2.6.4
 
-- **Notificación de actualización en la barra lateral (`#427`):** `omen-gui` comprueba actualizaciones en segundo plano y muestra una notificación discreta en la barra lateral izquierda cuando hay una nueva versión o commit; al hacer clic navega directamente a **Ajustes → Actualizaciones** y se sincroniza tras actualizaciones, recargas e idiomas (TR/EN/ES).
+- **Prevención y recuperación automática frente al límite `0 W` PL1/PL2 (`400 MHz`) (`#435`, `#439`):** Excluye `8D40`, `8D3F`, `8EDF` y `8F21` (junto a `8D2F`/`8EDD`/`8EEC`/`8EEF`) del reinicio `0x29 / 0x00`, elimina ese reinicio del arranque y keep-alive de 90 s, añade detección Intel MSR `0x610` con restauración inmediata + bloqueo automático, suma recuperación continua en el demonio sobre dominios MSR y MMIO (`intel-rapl:0` / `intel-rapl-mmio:0`) y alinea la validación en `SetPowerLimits`.
+- **Límites dinámicos por dispositivo en Undervolt, `PL1`/`PL2` y `TCC Offset` (`#437`):** Añade límites por hardware en los 105 perfiles de `boards.json` y adapta dinámicamente los deslizadores y la validación del demonio combinando placa, CPU y telemetría `intel-rapl` / `TCC Offset` / `k10temp`.
+- **Traducción a chino simplificado (`简体中文`, `#436`) y READMEs en 4 idiomas (`#438`):** Soporte completo en `omen-gui` y `omen-overlay` por [@Lusty1455](https://github.com/Lusty1455) y documentación sincronizada en **English / Türkçe / Español / 简体中文**.
+- **Soporte verificado para HyperX OMEN 16-ap1xxx (`8F21`, `#430`) y `8D40`:** Añade `8F21` (`platform_profile`, GPU Dynamic Boost, doble ventilador WMI, MUX y RGB de 4 zonas) y actualiza MUX/RGB/BIOS `F.14` para `8D40`.
+- **Backend `/sys/class/leds` (`#419`, `#431`), tiempo de batería restante, avisos `ToastOverlay` (`#432`) y mejoras en CLI RGB (`#433`):** Control LED multicolor estándar con cesión de `uleds`, estimación suavizada de batería, notificaciones en la GUI y parámetros opcionales corregidos en `omen-cli rgb set-global` y `fetch`.
+
+---
+
+## Anteriormente en v2.6.3
+
+- **Notificación de actualización en la barra lateral (`#427`):** `omen-gui` comprueba actualizaciones en segundo plano y muestra una notificación discreta en la barra lateral izquierda cuando hay una nueva versión o commit; al hacer clic navega directamente a **Ajustes → Actualizaciones** y se sincroniza tras actualizaciones, recargas e idiomas (TR/EN/ES/ZH).
 - **Copia de seguridad y restauración (`#420`, `#421`):** Exporta e importa todas las preferencias del demonio, la GUI y los preajustes en un único archivo JSON desde **Ajustes → Copia de seguridad y restauración**, `omen-cli system export-settings|import-settings` o D-Bus `org.hp.omen.Settings`, con validación previa, protección por placa/CPU para ajustes de CPU y respaldo automático.
 - **Activador Feral GameMode y perfiles de aplicaciones (`#410`, `#413`, `#414`):** Cambia automáticamente el perfil térmico y los ventiladores mientras un juego usa `gamemoded` (`--gamemode-watch`, `omen-cli power gamemode`) y corrige la traducción de etiquetas `"Eco"` y modos de ventilador en Perfiles de Apps.
 - **Protección DKMS, botón Reparar, sincronización `uleds` y respaldo de batería (`#405`–`#408`):** Instalación build-first del controlador con **Ajustes → Actualizaciones → Reparar**, sincronización de retroiluminación de teclado vía `uleds`, lectura de `cTGP`/`Boost` en `omen-cli fetch` y respaldo seguro a `auto` cuando el firmware rechaza `hold` (`0x2B`).
@@ -103,13 +113,6 @@ curl -sSL https://raw.githubusercontent.com/yunusemreyl/omen-space/main/install.
 - **Renderizado nativo en cuadrícula `LampArray` y corrección de columnas (`#401`):** Los efectos RGB por software ahora se renderizan directamente sobre la cuadrícula física `(x, y)` de `LampArray`, eliminando las columnas apagadas en OMEN MAX 16 (`8D88`, 120 LEDs en 6×20) y corrigiendo el redondeo de columnas en `KEY_COORDS`.
 - **Correcciones en Primax McuSDK2 (`0461:4F03`) (`#364`):** `plan_primax_packets` ahora envía las 9 páginas R/G/B ordenadas terminando en el cierre `0x07` chunk 2 ante cualquier cambio (corrigiendo efectos congelados y colores `B == 0` en `Reactive`/`Breathing`/`Blinking` sin tráfico en reposo), usa `Notify::notify_one()` para no perder pulsaciones en `evdev`, y sincroniza el desplegable de efectos con **Per-Key Custom** al pintar teclas o zonas individuales.
 - **Soporte verificado para Victus 15-fb2xxx (`8D07`) (`#399`, `#402`) y perfil `"custom"` (`#400`):** Se añadió la placa `8D07` a `driver/hp-wmi.c` y `boards.json` (`verified_boards`) e se integró el PR `#400` de [@Dmitriy-Romanov](https://github.com/Dmitriy-Romanov) para leer el perfil `"custom"` del firmware como `"balanced"`.
-
----
-
-## Anteriormente en v2.6.1
-
-- **Motor RGB fluido con consumo mínimo de CPU:** Bucle unificado `rgb_engine_loop` con reposo a 0 % CPU mediante `tokio::sync::Notify`, renderizado en pila (`render_per_key_rgb`), mapeo precalculado de `LampArray` con diff por bloques sucios, envíos HID por lotes con `O_NONBLOCK`, y vista previa en `omen-gui` a 40 FPS con glifos en caché y fase continua al ajustar la velocidad (`~59.8 µs/fotograma`, `<0.18 %` de 1 núcleo a 30 FPS en `--release`).
-- **Cambio automático CA / Batería configurable y restauración completa al conectar CA (`#398`):** Nuevo interruptor **Auto-Switch Profile on AC / Battery** (`Ajustes -> Rendimiento`, `omen-cli power auto-switch on|off`, D-Bus `SetAcAutoSwitch`), restauración del perfil previo al reconectar el cargador, sincronización de `energy_performance_preference` (EPP) de CPU, recuperación de límites RAPL, fallback `performance -> balanced` en `power-profiles-daemon` y restauración de `PL1/PL2` en `hp-wmi.c` tanto en `Balanced` como en `Performance`.
 
 ---
 

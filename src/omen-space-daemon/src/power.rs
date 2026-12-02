@@ -604,9 +604,8 @@ impl PowerService {
         let cfg = self.config.lock().await.clone();
         if cfg.pl_enabled {
             Self::apply_rapl_limits(cfg.pl1_w, cfg.pl2_w).await;
-        } else {
-            let _ = self.recover_collapsed_rapl_if_needed().await;
         }
+        let _ = self.recover_collapsed_rapl_if_needed().await;
     }
 
     // ── Profile detection ──────────────────────────────────────────────────────
@@ -1499,11 +1498,13 @@ impl PowerService {
         } else {
             let rapl1 = "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw";
             let rapl2 = "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw";
+            let pl1_uw = (u64::from(pl1) * 1_000_000).to_string();
+            let pl2_uw = (u64::from(pl2) * 1_000_000).to_string();
             if sysfs_exists(rapl1) {
-                let _ = sysfs_write_async(rapl1, &(pl1 * 1_000_000).to_string()).await;
+                let _ = sysfs_write_async(rapl1, &pl1_uw).await;
             }
             if sysfs_exists(rapl2) {
-                let _ = sysfs_write_async(rapl2, &(pl2 * 1_000_000).to_string()).await;
+                let _ = sysfs_write_async(rapl2, &pl2_uw).await;
             }
             info!("Intel RAPL limits set: PL1={}W PL2={}W", pl1, pl2);
         }
@@ -1634,7 +1635,15 @@ impl PowerService {
     /// SetPowerLimits — mirrors Python SetPowerLimits(enabled, pl1, pl2).
     async fn set_power_limits(&self, enabled: bool, pl1: i32, pl2: i32) -> String {
         let (target_pl1, target_pl2) = if enabled {
-            let bounds = self.resolve_power_bounds(None);
+            let live_pl = if self.sysfs_paths.acpi_platform_profile
+                == Path::new("/sys/firmware/acpi/platform_profile")
+            {
+                let (cur_pl1, cur_pl2) = Self::read_current_rapl_limits().await;
+                cur_pl1.zip(cur_pl2)
+            } else {
+                None
+            };
+            let bounds = self.resolve_power_bounds(live_pl);
             if !(bounds.pl1_min_w as i32..=bounds.pl1_max_w as i32).contains(&pl1) {
                 warn!(
                     "SetPowerLimits: pl1={}W out of device range [{}W, {}W]",
@@ -1672,6 +1681,7 @@ impl PowerService {
         }
 
         Self::apply_rapl_limits(target_pl1, target_pl2).await;
+        let _ = self.recover_collapsed_rapl_if_needed().await;
 
         info!(
             "SetPowerLimits: enabled={}, PL1={}W, PL2={}W",
@@ -2328,6 +2338,42 @@ pub(crate) mod tests {
         svc.rapl_baseline = None;
         let (fallback_pl1, fallback_pl2) = svc.resolve_rapl_recovery_targets(&cfg);
         assert!(fallback_pl1 >= 15 && fallback_pl2 >= fallback_pl1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn set_power_limits_enforces_bounds_and_clamps_pl2_ge_pl1() {
+        let dir = std::env::temp_dir().join(format!("omen-pl-enforce-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = mock_paths(&dir);
+        let io = MockSysfsIo::default();
+        io.set_file(&paths.acpi_platform_profile, "balanced");
+
+        let cfg_path = dir.join("power.json");
+        let svc = PowerService::new_with_paths(cfg_path, paths, Arc::new(io), false)
+            .await
+            .unwrap();
+
+        let bounds = svc.resolve_power_bounds(None);
+        let too_low = bounds.pl1_min_w as i32 - 1;
+        let bad_res = svc
+            .set_power_limits(true, too_low, bounds.pl2_min_w as i32)
+            .await;
+        assert!(bad_res.starts_with("FAIL:"), "got {}", bad_res);
+
+        let high_pl1 = bounds.pl1_max_w.min(bounds.pl2_max_w) as i32;
+        let low_pl2 = bounds.pl2_min_w as i32;
+        if high_pl1 > low_pl2 {
+            let ok_res = svc.set_power_limits(true, high_pl1, low_pl2).await;
+            assert_eq!(ok_res, "OK");
+            let cfg = svc.config.lock().await;
+            assert!(cfg.pl_enabled);
+            assert_eq!(cfg.pl1_w, high_pl1 as u32);
+            assert_eq!(cfg.pl2_w, high_pl1 as u32);
+        }
+
+        let no_base = svc.set_power_limits(false, 45, 80).await;
+        assert!(no_base.starts_with("FAIL:"), "got {}", no_base);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

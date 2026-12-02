@@ -662,14 +662,21 @@ pub fn build_page() -> gtk::Box {
         .build();
     let pl1_s_c = pl1_scale.clone();
     let pl2_s_c = pl2_scale.clone();
+    let pl1_l_c = pl1_lbl.clone();
+    let pl2_l_c = pl2_lbl.clone();
+    let syncing_pl_reset = syncing_pl.clone();
     let def_pl1_reset = default_pl1.clone();
     let def_pl2_reset = default_pl2.clone();
     reset_btn.connect_clicked(move |_| {
-        let def1 = *def_pl1_reset.borrow();
-        let def2 = *def_pl2_reset.borrow();
-        pl1_s_c.set_value(def1);
-        pl2_s_c.set_value(def2);
-        crate::daemon_client::reset_power_limits_sync(def1 as i32, def2 as i32);
+        let def1_i = def_pl1_reset.borrow().round() as i32;
+        let def2_i = (def_pl2_reset.borrow().round() as i32).max(def1_i);
+        syncing_pl_reset.set(true);
+        pl1_s_c.set_value(f64::from(def1_i));
+        pl2_s_c.set_value(f64::from(def2_i));
+        pl1_l_c.set_label(&format!("{} W", def1_i));
+        pl2_l_c.set_label(&format!("{} W", def2_i));
+        syncing_pl_reset.set(false);
+        crate::daemon_client::reset_power_limits_sync(def1_i, def2_i);
     });
 
     let apply_btn = gtk::Button::builder()
