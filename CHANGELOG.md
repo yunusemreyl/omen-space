@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **LED-class RGB follow-ups for the new `hp-omen-extra` driver (`#419`, `#442`):**
+  - **KDE / GNOME keyboard brightness slider restored on 4-zone keyboards:** the `uleds` stand-in (`omen::kbd_backlight`) stepped aside as soon as any `hp::kbd_*` LED existed, but UPower only recognises LEDs named `*kbd_backlight*`, not `hp::kbd_zoned_backlight-*`, so desktops lost the slider, the keyboard-brightness keys and idle/battery dimming. The stand-in now steps aside only when a desktop-visible keyboard LED (e.g. a single-zone `hp::kbd_backlight`) exists.
+  - **Effects back at 40 ms per frame:** LED-class zones owned by `hp-omen-extra` are written as one WMI call per frame (12 ms batching, `#442`), so software effects use the same 40 ms cadence as the old `all_zones` attribute instead of 120 ms. LEDs from other drivers keep the conservative 120 ms.
+  - **Lightbar on per-key OMEN MAX boards (8D88 / 8D42 / 8E9A):** colours and on/off fall back to `hp::lightbar-0..3` now that the platform `all_zones` / `zoneN` / `brightness` attributes are gone; the driver applies the 8E9A segment order itself.
+  - **Diagnostics:** the system dump lists every `hp::*` / `omen::*` LED with its brightness and `multi_intensity`, and the Debug page checks the LED paths instead of the removed `all_zones` / `lightbar` attributes.
+
 ## [2.6.4] - 2026-12-02
 
 ### Added

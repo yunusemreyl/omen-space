@@ -375,11 +375,14 @@ impl RgbService {
     }
 
     async fn uleds_monitor_loop(inner: Arc<Mutex<RgbInner>>, wakeup: Arc<tokio::sync::Notify>) {
-        // A kernel driver already exposes the keyboard as a real LED (upstream
-        // hp-wmi or an LED-class hp-omen-extra, #419): desktops use that one, and
-        // a second `omen::kbd_backlight` would show up as a duplicate slider.
-        if hardware::native_kbd_led_present(Path::new("/sys/class/leds")) {
-            info!("uleds: native keyboard LED present in /sys/class/leds, not registering omen::kbd_backlight");
+        // A kernel driver already exposes a keyboard LED that UPower recognises
+        // (a single-zone `hp::kbd_backlight`, #419): desktops use that one, and a
+        // second `omen::kbd_backlight` would show up as a duplicate slider. The
+        // 4-zone `hp::kbd_zoned_backlight-*` LEDs are not picked up by UPower, so
+        // on those boards the stand-in stays and drives all zones through the
+        // daemon.
+        if hardware::desktop_kbd_led_present(Path::new("/sys/class/leds")) {
+            info!("uleds: a desktop-visible keyboard LED (*kbd_backlight) exists, not registering omen::kbd_backlight");
             return;
         }
         #[repr(C)]
@@ -638,7 +641,7 @@ impl RgbService {
                     };
 
                 let hw_has_lightbar = g.hw.available && g.hw.has_lightbar();
-                let hw_has_all_zones = g.hw.has_all_zones_node();
+                let hw_has_all_zones = g.hw.has_batched_kbd_writes();
                 let need_sysfs_kb = kb_anim_active
                     && g.hw.available
                     && !g.hw.is_new_driver
@@ -1137,7 +1140,7 @@ impl RgbService {
                 0
             };
             if *last_lightbar_level != level {
-                hw.write_brightness(level as u32);
+                hw.write_lightbar_level(level as u32);
                 *last_lightbar_level = level;
             }
         }

@@ -32,6 +32,11 @@ pub struct KbdLeds {
     /// For each `multi_intensity` channel, the index into `(r, g, b)` it takes,
     /// read from `multi_index`.
     channel_order: [usize; 3],
+    /// The LEDs belong to `hp-omen-extra`, which coalesces writes to several
+    /// zones into one WMI call (12 ms delayed work, #442), so effects can run at
+    /// the same 40 ms cadence as the old `all_zones` attribute. Other drivers
+    /// (e.g. a future upstream `hp-wmi`) are not assumed to batch.
+    pub batched: bool,
 }
 
 impl KbdLeds {
@@ -80,10 +85,12 @@ impl KbdLeds {
             .ok()
             .and_then(|s| parse_multi_index(&s))
             .unwrap_or([0, 1, 2]);
+        let batched = led_owned_by_omen_extra(&first);
         Some(Self {
             zones,
             max_brightness,
             channel_order,
+            batched,
         })
     }
 
@@ -141,17 +148,80 @@ fn parse_multi_index(s: &str) -> Option<[usize; 3]> {
     (n == 3).then_some(order)
 }
 
-/// True when a kernel driver has registered a real keyboard backlight LED
-/// (`hp::kbd_*`), so the daemon's `uleds` stand-in is not needed.
-pub fn native_kbd_led_present(leds_root: &Path) -> bool {
+/// The daemon's own `uleds` stand-in (`omen::kbd_backlight`).
+pub const ULEDS_LED_NAME: &str = "omen::kbd_backlight";
+
+/// True when a kernel driver has registered a keyboard backlight LED that
+/// desktops can already use, so the daemon's `uleds` stand-in is not needed.
+///
+/// UPower (and through it KDE / GNOME) only picks up LEDs whose name contains
+/// `kbd_backlight`, e.g. a single-zone `hp::kbd_backlight`. The zoned names
+/// `hp::kbd_zoned_backlight-{left,center,right,wasd}` are not recognised, so on
+/// 4-zone boards the stand-in must stay or the desktop loses its keyboard
+/// brightness slider.
+pub fn desktop_kbd_led_present(leds_root: &Path) -> bool {
     std::fs::read_dir(leds_root)
         .map(|entries| {
-            entries
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with("hp::kbd_"))
+            entries.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.contains("kbd_backlight") && name != ULEDS_LED_NAME
+            })
         })
         .unwrap_or(false)
 }
+
+/// The LED's parent device is the `hp-omen-extra` platform device.
+fn led_owned_by_omen_extra(led_dir: &Path) -> bool {
+    std::fs::canonicalize(led_dir.join("device"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .is_some_and(|n| n == "hp-omen-extra" || n == "hp_omen_extra")
+}
+
+/// Front lightbar segments `hp::lightbar-0..3` under `leds_root` (#442).
+fn lightbar_leds(leds_root: &Path) -> Vec<PathBuf> {
+    (0..4)
+        .map(|i| leds_root.join(format!("hp::lightbar-{}", i)))
+        .filter(|d| d.join("multi_intensity").exists())
+        .collect()
+}
+
+/// Write lightbar segment colours to the LED class, in segment order. The
+/// driver applies any per-board segment order (e.g. the 8E9A swap) itself.
+/// Returns false when there are no lightbar LEDs.
+pub fn write_lightbar_leds(leds_root: &Path, colors: &[(u8, u8, u8)]) -> bool {
+    let leds = lightbar_leds(leds_root);
+    if leds.is_empty() {
+        return false;
+    }
+    for (i, dir) in leds.iter().enumerate() {
+        let idx: usize = dir
+            .file_name()
+            .and_then(|n| n.to_string_lossy().rsplit('-').next().map(str::to_string))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(i);
+        if let Some(&(r, g, b)) = colors.get(idx) {
+            let _ = std::fs::write(dir.join("multi_intensity"), format!("{} {} {}", r, g, b));
+        }
+    }
+    true
+}
+
+/// Switch the lightbar LEDs on (`max_brightness`) or off. Colours are already
+/// scaled by the daemon. Returns false when there are no lightbar LEDs.
+pub fn write_lightbar_leds_on(leds_root: &Path, on: bool) -> bool {
+    let leds = lightbar_leds(leds_root);
+    for dir in &leds {
+        let max = std::fs::read_to_string(dir.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(255);
+        let _ = std::fs::write(dir.join("brightness"), if on { max } else { 0 }.to_string());
+    }
+    !leds.is_empty()
+}
+
+const LEDS_ROOT: &str = "/sys/class/leds";
 
 /// Platform device exposes keyboard zone attributes (`hp-omen-extra` still owns
 /// the keyboard rather than yielding it to LED-class drivers).
@@ -465,6 +535,21 @@ impl RgbHardware {
         }
     }
 
+    /// Lightbar on/off on boards where the WMI zones drive the lightbar
+    /// (LampArray keyboards): the platform `brightness` attribute on older
+    /// drivers, the `hp::lightbar-N` LEDs on LED-class drivers.
+    pub fn write_lightbar_level(&self, value: u32) {
+        let platform_brightness = self
+            .driver_path
+            .as_deref()
+            .is_some_and(|b| Path::new(b).join("brightness").exists());
+        if platform_brightness {
+            self.write_brightness(value);
+        } else {
+            write_lightbar_leds_on(Path::new(LEDS_ROOT), value > 0);
+        }
+    }
+
     pub fn write_win_lock(&self, locked: bool) {
         let Some(ref base) = self.driver_path else {
             return;
@@ -473,6 +558,12 @@ impl RgbHardware {
         if Path::new(&path).exists() {
             let _ = std::fs::write(&path, if locked { "1" } else { "0" });
         }
+    }
+
+    /// Keyboard zone writes reach the firmware as one WMI call per frame: the
+    /// platform `all_zones` attribute, or LED-class zones on a batching driver.
+    pub fn has_batched_kbd_writes(&self) -> bool {
+        self.has_all_zones_node() || self.kbd_leds.as_ref().is_some_and(|l| l.batched)
     }
 
     pub fn has_all_zones_node(&self) -> bool {
@@ -615,6 +706,10 @@ impl RgbHardware {
         if self.write_all_zones_payload(base, &payload) {
             return;
         }
+        let rgb: Vec<(u8, u8, u8)> = colors.iter().take(4).map(|c| parse_hex_color(c)).collect();
+        if write_lightbar_leds(Path::new(LEDS_ROOT), &rgb) {
+            return;
+        }
         for (i, c) in colors.iter().take(4).enumerate() {
             for name in [format!("zone{:02}", i), format!("zone{}", i)] {
                 let p = format!("{}/{}", base, name);
@@ -649,6 +744,9 @@ impl RgbHardware {
             }
         }
         if self.write_all_zones_payload(base, &payload) {
+            return;
+        }
+        if write_lightbar_leds(Path::new(LEDS_ROOT), colors) {
             return;
         }
         for (i, &(r, g, b)) in colors.iter().enumerate() {
@@ -963,15 +1061,76 @@ mod tests {
     }
 
     #[test]
-    fn native_keyboard_led_detection_ignores_the_uleds_stand_in() {
+    fn uleds_stays_unless_upower_can_see_a_native_keyboard_led() {
         let sys = FakeSys::new("native");
         let leds = sys.0.join("class/leds");
-        std::fs::create_dir_all(leds.join("omen::kbd_backlight")).unwrap();
+        std::fs::create_dir_all(leds.join(ULEDS_LED_NAME)).unwrap();
         std::fs::create_dir_all(leds.join("input3::capslock")).unwrap();
-        assert!(!native_kbd_led_present(&leds));
+        assert!(!desktop_kbd_led_present(&leds));
+        // 4-zone LEDs (#442) are not recognised by UPower: keep the stand-in.
+        for z in FOUR_ZONE_LED_SUFFIXES {
+            std::fs::create_dir_all(leds.join(format!("hp::kbd_zoned_backlight-{}", z))).unwrap();
+        }
+        assert!(!desktop_kbd_led_present(&leds));
+        // A single-zone keyboard LED is: step aside.
         std::fs::create_dir_all(leds.join("hp::kbd_backlight")).unwrap();
-        assert!(native_kbd_led_present(&leds));
-        assert!(!native_kbd_led_present(&sys.0.join("missing")));
+        assert!(desktop_kbd_led_present(&leds));
+        assert!(!desktop_kbd_led_present(&sys.0.join("missing")));
+    }
+
+    #[test]
+    fn only_omen_extra_leds_count_as_batched() {
+        let sys = FakeSys::new("batched");
+        let left = sys.led("hp::kbd_zoned_backlight-left", "red green blue");
+        let leds_root = sys.0.join("class/leds");
+        assert!(
+            !KbdLeds::discover(&leds_root).unwrap().batched,
+            "no parent device"
+        );
+
+        let other = sys.0.join("devices/platform/hp-wmi");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, left.join("device")).unwrap();
+        assert!(
+            !KbdLeds::discover(&leds_root).unwrap().batched,
+            "hp-wmi LEDs"
+        );
+
+        let plat = sys.platform(&["win_lock"]);
+        std::fs::remove_file(left.join("device")).unwrap();
+        std::os::unix::fs::symlink(&plat, left.join("device")).unwrap();
+        assert!(KbdLeds::discover(&leds_root).unwrap().batched);
+
+        let caps = crate::capabilities::detect("878A", "", "");
+        let hw = RgbHardware::detect_at(&sys.0, "878A", &caps, true);
+        assert!(!hw.has_all_zones_node());
+        assert!(
+            hw.has_batched_kbd_writes(),
+            "40 ms effects on hp-omen-extra LEDs"
+        );
+    }
+
+    #[test]
+    fn lightbar_leds_get_colours_in_segment_order_and_on_off() {
+        let sys = FakeSys::new("lightbar");
+        let leds_root = sys.0.join("class/leds");
+        assert!(!write_lightbar_leds(&leds_root, &[(1, 1, 1); 4]));
+        assert!(!write_lightbar_leds_on(&leds_root, true));
+
+        let segs: Vec<_> = (0..4)
+            .map(|i| sys.led(&format!("hp::lightbar-{}", i), "red green blue"))
+            .collect();
+        let colors = [(10, 0, 0), (0, 20, 0), (0, 0, 30), (40, 40, 40)];
+        assert!(write_lightbar_leds(&leds_root, &colors));
+        // No 8E9A-style reordering here: the driver owns the segment order.
+        assert_eq!(FakeSys::read(&segs[0], "multi_intensity"), "10 0 0");
+        assert_eq!(FakeSys::read(&segs[2], "multi_intensity"), "0 0 30");
+        assert_eq!(FakeSys::read(&segs[3], "multi_intensity"), "40 40 40");
+
+        assert!(write_lightbar_leds_on(&leds_root, true));
+        assert!(segs.iter().all(|d| FakeSys::read(d, "brightness") == "255"));
+        assert!(write_lightbar_leds_on(&leds_root, false));
+        assert!(segs.iter().all(|d| FakeSys::read(d, "brightness") == "0"));
     }
 
     #[test]
