@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    <a href="README.md">English</a> · <b>Español</b>
+    <a href="README.md">English</a> · <a href="README.tr.md">Türkçe</a> · <b>Español</b> · <a href="README.zh-CN.md">简体中文</a>
   </p>
 
   <br />
