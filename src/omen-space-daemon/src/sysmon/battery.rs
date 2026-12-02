@@ -253,6 +253,8 @@ pub fn probe_battery(sysfs_root: &Path) -> Option<BatteryTelemetry> {
         });
 
     Some(BatteryTelemetry {
+        time_to_empty_min: None,
+        time_to_full_min: None,
         name,
         status,
         charge_pct: charge_pct.unwrap_or(0),
@@ -268,14 +270,181 @@ pub fn probe_battery(sysfs_root: &Path) -> Option<BatteryTelemetry> {
     })
 }
 
-/// Instantaneous battery telemetry from the live system (`/sys`).
+/// Instantaneous battery telemetry from the live system (`/sys`), with time
+/// estimates based on the smoothed power draw.
 pub fn current_battery() -> Option<BatteryTelemetry> {
-    probe_battery(Path::new("/sys"))
+    static SMOOTHER: std::sync::Mutex<PowerSmoother> = std::sync::Mutex::new(PowerSmoother::new());
+    let mut bat = probe_battery(Path::new("/sys"))?;
+    let avg_w = SMOOTHER
+        .lock()
+        .map(|mut s| s.update(std::time::Instant::now(), bat.status, bat.power_w))
+        .unwrap_or(bat.power_w);
+    let (empty, full) = estimate_minutes(&bat, avg_w);
+    bat.time_to_empty_min = empty;
+    bat.time_to_full_min = full;
+    Some(bat)
+}
+
+/// Below this draw an estimate would be meaningless (and huge).
+const MIN_ESTIMATE_POWER_W: f64 = 0.5;
+/// Estimates longer than this are not shown.
+const MAX_ESTIMATE_MIN: f64 = 24.0 * 60.0;
+/// Time constant of the power-draw average, in seconds.
+const POWER_SMOOTHING_TAU_S: f64 = 30.0;
+
+/// Exponential moving average of the battery power draw, weighted by the time
+/// between samples (`current_battery()` is called at irregular intervals from
+/// several places). It restarts whenever the battery changes direction, so a
+/// plug or unplug is reflected at once.
+#[derive(Debug)]
+pub struct PowerSmoother {
+    avg_w: f64,
+    last: Option<(std::time::Instant, BatteryStatus)>,
+}
+
+impl PowerSmoother {
+    pub const fn new() -> Self {
+        Self {
+            avg_w: 0.0,
+            last: None,
+        }
+    }
+
+    /// Feed one sample and return the smoothed draw in watts.
+    pub fn update(&mut self, now: std::time::Instant, status: BatteryStatus, power_w: f64) -> f64 {
+        let power_w = if power_w.is_finite() {
+            power_w.max(0.0)
+        } else {
+            0.0
+        };
+        let restart = match self.last {
+            None => true,
+            Some((_, prev)) => prev != status || self.avg_w <= 0.0 || power_w <= 0.0,
+        };
+        if restart {
+            self.avg_w = power_w;
+        } else if let Some((t, _)) = self.last {
+            let dt = now.saturating_duration_since(t).as_secs_f64();
+            let alpha = 1.0 - (-dt / POWER_SMOOTHING_TAU_S).exp();
+            self.avg_w += alpha * (power_w - self.avg_w);
+        }
+        self.last = Some((now, status));
+        self.avg_w
+    }
+}
+
+/// `(time_to_empty_min, time_to_full_min)` from the battery state and a
+/// (smoothed) power draw. Only one is ever set; both are `None` when idle, full,
+/// held at the charge limit, or when the draw is too small to estimate.
+pub fn estimate_minutes(bat: &BatteryTelemetry, avg_power_w: f64) -> (Option<u32>, Option<u32>) {
+    if avg_power_w.is_nan() || avg_power_w < MIN_ESTIMATE_POWER_W {
+        return (None, None);
+    }
+    let Some(now_wh) = bat.energy_now_wh else {
+        return (None, None);
+    };
+    let to_min = |wh: f64| -> Option<u32> {
+        let m = wh / avg_power_w * 60.0;
+        (m > 0.0 && m <= MAX_ESTIMATE_MIN).then(|| m.round().max(1.0) as u32)
+    };
+    match bat.status {
+        BatteryStatus::Discharging => (to_min(now_wh), None),
+        BatteryStatus::Charging => {
+            let Some(full_wh) = bat.energy_full_wh else {
+                return (None, None);
+            };
+            let limit = bat.charge_limit_pct.unwrap_or(100).min(100) as f64 / 100.0;
+            (None, to_min(full_wh * limit - now_wh))
+        }
+        _ => (None, None),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bat(status: BatteryStatus, now: f64, full: f64, limit: Option<u8>) -> BatteryTelemetry {
+        BatteryTelemetry {
+            status,
+            energy_now_wh: Some(now),
+            energy_full_wh: Some(full),
+            charge_limit_pct: limit,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn estimate_discharging_uses_energy_left() {
+        // 40 Wh at 16 W = 2.5 h.
+        let b = bat(BatteryStatus::Discharging, 40.0, 70.0, None);
+        assert_eq!(estimate_minutes(&b, 16.0), (Some(150), None));
+    }
+
+    #[test]
+    fn estimate_charging_stops_at_the_charge_limit() {
+        // To 100 %: 30 Wh at 30 W = 60 min; to 80 % (56 Wh): 16 Wh = 32 min.
+        let b = bat(BatteryStatus::Charging, 40.0, 70.0, None);
+        assert_eq!(estimate_minutes(&b, 30.0), (None, Some(60)));
+        let b = bat(BatteryStatus::Charging, 40.0, 70.0, Some(80));
+        assert_eq!(estimate_minutes(&b, 30.0), (None, Some(32)));
+        // Already above the limit: nothing to estimate.
+        let b = bat(BatteryStatus::Charging, 60.0, 70.0, Some(80));
+        assert_eq!(estimate_minutes(&b, 30.0), (None, None));
+    }
+
+    #[test]
+    fn no_estimate_when_idle_full_or_too_slow() {
+        let b = bat(BatteryStatus::Discharging, 40.0, 70.0, None);
+        assert_eq!(estimate_minutes(&b, 0.2), (None, None));
+        assert_eq!(estimate_minutes(&b, f64::NAN), (None, None));
+        // 40 Wh at 1 W = 40 h: beyond the 24 h cap.
+        assert_eq!(estimate_minutes(&b, 1.0), (None, None));
+        for st in [
+            BatteryStatus::Full,
+            BatteryStatus::NotCharging,
+            BatteryStatus::Unknown,
+        ] {
+            assert_eq!(
+                estimate_minutes(&bat(st, 40.0, 70.0, None), 20.0),
+                (None, None)
+            );
+        }
+        let mut no_energy = bat(BatteryStatus::Discharging, 0.0, 70.0, None);
+        no_energy.energy_now_wh = None;
+        assert_eq!(estimate_minutes(&no_energy, 20.0), (None, None));
+    }
+
+    #[test]
+    fn smoother_averages_over_time_and_restarts_on_plug_events() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut s = PowerSmoother::new();
+        assert_eq!(s.update(t0, BatteryStatus::Discharging, 20.0), 20.0);
+        // A 3 s spike to 50 W moves the average only ~10 % of the way.
+        let avg = s.update(
+            t0 + Duration::from_secs(3),
+            BatteryStatus::Discharging,
+            50.0,
+        );
+        assert!(avg > 22.0 && avg < 24.0, "avg = {avg}");
+        // After a long gap the new value dominates.
+        let avg = s.update(
+            t0 + Duration::from_secs(300),
+            BatteryStatus::Discharging,
+            10.0,
+        );
+        assert!((avg - 10.0).abs() < 0.01, "avg = {avg}");
+        // Plugging in restarts the average at the new reading.
+        let avg = s.update(t0 + Duration::from_secs(303), BatteryStatus::Charging, 60.0);
+        assert_eq!(avg, 60.0);
+        // Two calls at the same instant (dt = 0) leave the average unchanged.
+        let avg = s.update(t0 + Duration::from_secs(303), BatteryStatus::Charging, 0.5);
+        assert_eq!(avg, 60.0);
+        // A zero reading (e.g. firmware not reporting yet) restarts it too.
+        let avg = s.update(t0 + Duration::from_secs(306), BatteryStatus::Charging, 0.0);
+        assert_eq!(avg, 0.0);
+    }
     use std::fs::File;
     use std::io::Write;
 
