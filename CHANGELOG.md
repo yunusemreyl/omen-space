@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Keyboard backlight through the standard LED class (`#419`, daemon side):** the daemon now drives the keyboard through `/sys/class/leds` (`led-class-multicolor`) when a driver exposes it: the upstream `hp-wmi` names `hp::kbd_zoned_backlight-{left,center,right,wasd}`, numbered `hp::kbd_zoned_backlight-N` / `hp::kbd_backlight-N` zones, or a single-zone `hp::kbd_backlight`. Each zone's colour goes to its LED's `multi_intensity` (channel order from `multi_index`); `brightness` is set to 0 or the LED's `max_brightness`, because colours are already scaled by the daemon's own brightness. While `hp-omen-extra` still exposes its `zoneN` / `all_zones` attributes those keep priority, so nothing changes with today's drivers; `win_lock` and the lightbar keep using the platform device. The `uleds` stand-in (`omen::kbd_backlight`, `#406`) is no longer registered when a real `hp::kbd_*` LED exists, and `GetState` reports `kbd_led_class`. This replaces a fallback that wrote `zoneN` files inside the LED directory, where they do not exist.
+
 ## [2.6.3] - 2026-12-01
 
 ### Added
