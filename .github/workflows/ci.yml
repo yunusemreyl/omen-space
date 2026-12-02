@@ -18,20 +18,45 @@ jobs:
   rust:
     name: Rust Build, Test & Clippy
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Cache APT packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/apt-cache
+          key: apt-ubuntu-24.04-gtk4-hid-v1
+          restore-keys: |
+            apt-ubuntu-24.04-gtk4-hid-
 
       - name: Install Linux GUI & HID build dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
           NEEDRESTART_MODE: a
         run: |
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            printf "https://mirrors.edge.kernel.org/ubuntu/\nhttp://archive.ubuntu.com/ubuntu/\n" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo apt-get update -qq
+          mkdir -p "${{ runner.temp }}/apt-cache/partial"
+          sudo rm -f /etc/apt/apt.conf.d/docker-clean
+          sudo apt-get update -qq \
+            -o Acquire::http::Timeout=15 \
+            -o Acquire::https::Timeout=15 \
+            -o Acquire::Retries=2 \
+            -o Acquire::ForceIPv4=true
           sudo -E apt-get install -y --no-install-recommends \
-            -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=15 \
+            -o Acquire::https::Timeout=15 \
+            -o Acquire::Retries=2 \
+            -o Acquire::ForceIPv4=true \
+            -o Dir::Cache::Archives="${{ runner.temp }}/apt-cache" \
+            -o APT::Keep-Downloaded-Packages=true \
             -o Dpkg::Options::="--force-confdef" \
             -o Dpkg::Options::="--force-confold" \
             build-essential \
@@ -42,38 +67,46 @@ jobs:
             libdbus-1-dev \
             libudev-dev \
             libhidapi-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+          sudo chown -R "$(id -u):$(id -g)" "${{ runner.temp }}/apt-cache"
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check lockfile & workspace build
-        run: cargo check --workspace --locked && cargo build --workspace
+      - name: Build workspace
+        run: cargo build --workspace --locked
 
       - name: Run unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Run strict Clippy lints
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   driver:
     name: Kernel Driver Build (hp-wmi & hp-omen-extra)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
       - name: Install kernel headers
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential bc flex bison libssl-dev libelf-dev
+          sudo apt-get update -qq \
+            -o Acquire::http::Timeout=15 \
+            -o Acquire::https::Timeout=15 \
+            -o Acquire::Retries=2 \
+            -o Acquire::ForceIPv4=true
+          sudo apt-get install -y --no-install-recommends \
+            -o Acquire::http::Timeout=15 \
+            -o Acquire::https::Timeout=15 \
+            -o Acquire::Retries=2 \
+            -o Acquire::ForceIPv4=true \
+            build-essential bc flex bison libssl-dev libelf-dev
           if [ ! -d "/lib/modules/$(uname -r)/build" ]; then
-            sudo apt-get install -y "linux-headers-$(uname -r)" || sudo apt-get install -y linux-headers-generic
+            sudo apt-get install -y \
+              -o Acquire::http::Timeout=15 \
+              -o Acquire::https::Timeout=15 \
+              -o Acquire::Retries=2 \
+              -o Acquire::ForceIPv4=true \
+              "linux-headers-$(uname -r)" || sudo apt-get install -y linux-headers-generic
           fi
 
       - name: Build hp-wmi.ko and hp-omen-extra.ko
@@ -89,6 +122,7 @@ jobs:
   scripts:
     name: Shell, Boards JSON & Python Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
