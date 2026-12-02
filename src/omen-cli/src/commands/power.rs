@@ -100,6 +100,10 @@ pub async fn handle(cmd: &PowerCommand, conn: &Connection) -> Result<()> {
         },
         PowerCommand::SetLimits { enabled, pl1, pl2 } => {
             let res = proxy.set_power_limits(*enabled, *pl1, *pl2).await?;
+            if res.starts_with("FAIL") {
+                eprintln!("{}", res);
+                std::process::exit(1);
+            }
             println!("Response: {}", res);
         }
         PowerCommand::Undervolt { mv } => {

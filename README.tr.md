@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.6.3-e11d48?style=flat-square" alt="Sürüm v2.6.3" />
+      <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.6.4-e11d48?style=flat-square" alt="Sürüm v2.6.4" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/Lisans-GPL--3.0-10b981?style=flat-square" alt="Lisans" />
@@ -131,13 +131,13 @@ sudo ./setup.sh uninstall   # Daemon, arayüz ve DKMS modüllerini temiz şekild
 
 ---
 
-## v2.6.3 Yenilikleri
+## v2.6.4 Yenilikleri
 
-- **Sol Kenar Çubuğu Güncelleme Bildirimi (`#427`):** `omen-gui`, GitHub güncellemelerini arka planda asenkron kontrol eder ve yeni sürüm ya da commit yayınlandığında sol kenar çubuğunda sade bir bildirim gösterir; tıklandığında doğrudan **Ayarlar → Güncellemeler** sekmesine geçer.
-- **Ayarları Yedekleme ve Geri Yükleme (`#420`, `#421`):** Tüm daemon ayarlarını, arayüz tercihlerini ve fan/klavye önayarlarını **Ayarlar → Yedekleme ve Geri Yükleme**, `omen-cli system export-settings|import-settings` veya `org.hp.omen.Settings` üzerinden tek bir JSON dosyasına aktarın ve geri yükleyin.
-- **Feral GameMode Tetikleyicisi ve Uygulama Profili Düzeltmeleri (`#410`, `#413`, `#414`):** `gamemoded` altında oyun çalışırken güç profili ve fan modunu otomatik değiştirir (`--gamemode-watch`, `omen-cli power gamemode`) ve uygulama profillerindeki `"Eco"` / fan modu eşlemesini düzeltir.
-- **Sürücü Güvenlik Koruması, Onar Düğmesi, `uleds` Senkronizasyonu ve Pil `hold` Yedeği (`#405`–`#408`):** Önce-derle sürücü yükseltmeleri ve **Ayarlar → Güncellemeler → Onar**, masaüstü klavye arka aydınlatma senkronizasyonu (`uleds`), `omen-cli fetch` içinde canlı `cTGP`/`Boost` gösterimi ve `hold` (`0x2B`) desteklenmediğinde `auto` kapanış yedeği.
-- **`8EDD` 0W PL1/PL2 ve `platform-profile` Düzeltmesi, `8D88` Başlangıç Optimizasyonu, `88F7` / `8C2F` Kartları, AMD dGPU ve RGB İyileştirmeleri (`#404`, `#409`, `#412`, `#415`, `#416`, `#428`):** `8EDD`/`8EEC`/`8EEF` modellerinde 0W CPU limit kilitlenmesini önler, `platform-profile/` dizin düğümlerini atlar, `8D88` başlangıç süresini optimize eder (~18 sn → hızlı), `88F7` ve `8C2F` desteğini doğrular, ayrık AMD GPU'ları D3cold'dan uyandırmadan algılar ve `Reactive` / Primax `hw_effects` / `Starlight` / `Raindrop` / `Ripple` efektlerini düzeltir.
+- **`0 W` CPU PL1/PL2 ve `400 MHz` Çökmesine Karşı 3 Katmanlı Koruma (`#435`, `#439`):** `8D40`, `8D3F`, `8EDF` ve `8F21` kartlarını (`8D2F`/`8EDD`/`8EEC`/`8EEF` yanında) `0x29 / 0x00` sıfırlamasından hariç tutar, açılış ve 90 sn keep-alive `0x29` çağrılarını kaldırır, Intel MSR `0x610` (`MSR_PKG_POWER_LIMIT`) çökmesini algılayıp anında geri yükler ve daemon MSR/MMIO RAPL kurtarma korumasıyla birlikte `SetPowerLimits` sınır tutarlılığını sağlar.
+- **Cihaza Göre Dinamik Undervolt, `PL1`/`PL2` ve `TCC Offset` Sınırları (`#437`):** `boards.json` içindeki tüm 105 kart için `pl1_min_w`..`pl2_max_w` aralıkları eklendi; GPU/CPU SKU ve canlı `intel-rapl` / `TCC Offset` / `k10temp` telemetrisine göre arayüz ve daemon sınırları dinamik olarak hesaplanıp zorlanır (`PL1 <= PL2` ve AMD `CO` desteği dahil).
+- **Basitleştirilmiş Çince (`简体中文`) Yerelleştirmesi (`#436`) ve 4 Dilli README (`#438`):** [@Lusty1455](https://github.com/Lusty1455) katkısıyla tam `omen-gui` / `omen-overlay` Çince çevirisi ve senkronize **English / Türkçe / Español / 简体中文** README dosyaları eklendi.
+- **Doğrulanmış HyperX OMEN 16-ap1xxx (`8F21`, `#430`) ve `8D40` Güncellemeleri:** `8F21` için `platform_profile`, GPU Dynamic Boost, çift fan WMI, MUX ve 4 bölgeli RGB desteği eklendi; `8D40` MUX/RGB/`F.14` BIOS kayıtları güncellendi.
+- **Standart `/sys/class/leds` Klavye Desteği (`#419`, `#431`), Pil Kalan Süre Tahmini, Arayüz Toast Düzeltmesi (`#432`) ve CLI RGB İyileştirmeleri (`#433`):** Yerel `led-class-multicolor` arka ucu, yumuşatılmış şarj/deşarj kalan süre tahmini, `adw::ToastOverlay` / Pango onarımları ve `omen-cli rgb set-global` ile `fetch` düzeltmeleri eklendi.
 
 ---
 

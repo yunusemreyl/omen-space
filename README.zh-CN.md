@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.6.3-e11d48?style=flat-square" alt="版本 v2.6.3" />
+      <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.6.4-e11d48?style=flat-square" alt="版本 v2.6.4" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-10b981?style=flat-square" alt="许可证" />
@@ -131,13 +131,13 @@ sudo ./setup.sh uninstall   # 干净移除守护进程、界面与 DKMS 模块
 
 ---
 
-## v2.6.3 更新亮点
+## v2.6.4 更新亮点
 
-- **左侧边栏更新提示（`#427`）：** `omen-gui` 在后台异步检查 GitHub 更新，有新版本或新提交时会在左侧边栏安静显示提示按钮；点击即可直达 **设置 → 更新**。
-- **设置备份与恢复（`#420`、`#421`）：** 可通过 **设置 → 备份与恢复**、`omen-cli system export-settings|import-settings` 或 D-Bus `org.hp.omen.Settings` 将全部守护进程设置、界面偏好与风扇/键盘预设导出为单个 JSON 文件并安全恢复。
-- **Feral GameMode 联动与应用配置修复（`#410`、`#413`、`#414`）：** 在游戏通过 `gamemoded` 运行时自动切换电源模式与风扇策略（`--gamemode-watch`、`omen-cli power gamemode`），并修复 `"Eco"` 与风扇模式标签映射。
-- **驱动安全防护、修复按钮、`uleds` 同步与电池 `hold` 回退（`#405`–`#408`）：** 先构建验证再安装内核驱动并提供 **设置 → 更新 → 修复** 按钮，支持 `uleds` 桌面键盘背光同步、`omen-cli fetch` 实时 `cTGP`/`Boost` 显示以及不支持 `hold`（`0x2B`）固件的 `auto` 回退。
-- **`8EDD` 0W PL1/PL2 与 `platform-profile` 修复、`8D88` 启动加速、`88F7` / `8C2F` 机型支持、AMD 独显与 RGB 修复（`#404`、`#409`、`#412`、`#415`、`#416`、`#428`）：** 防止 `8EDD`/`8EEC`/`8EEF` 出现 0W CPU 锁频，跳过 `platform-profile/` 目录节点，大幅优化 `8D88` 启动速度，验证 `88F7` 与 `8C2F`，安全识别 AMD 独显且不唤醒 D3cold，并改善 `Reactive`、Primax `hw_effects` 释放及 `Starlight`/`Raindrop`/`Ripple` 灯效。
+- **`0 W` CPU PL1/PL2 与 `400 MHz` 锁频三层防护与自动恢复（`#435`、`#439`）：** 将 `8D40`、`8D3F`、`8EDF` 与 `8F21`（连同 `8D2F`/`8EDD`/`8EEC`/`8EEF`）排除出固件 `0x29 / 0x00` 默认功耗墙重置，移除启动初始化和 90 秒风扇保活中的 `0x29 / 0x00` 调用，新增 Intel `MSR_PKG_POWER_LIMIT`（`0x610`）崩溃自动回滚与锁存机制，并在守护进程中持续巡检 MSR 与 MMIO RAPL 域及对齐 `SetPowerLimits` 校验边界。
+- **按硬件设备自适应的降压、`PL1`/`PL2` 与 `TCC Offset` 滑块范围（`#437`）：** 为 `boards.json` 中全部 105 款机型配置功耗限幅，结合主板档案、CPU 型号与实时 `intel-rapl` / `TCC Offset` / `k10temp` 遥测动态限定界面与守护进程范围（含 `PL1 <= PL2` 联动与 AMD `CO` 单位）。
+- **简体中文界面（`#436`）与四语种 README（`#438`）：** 由 [@Lusty1455](https://github.com/Lusty1455) 贡献完整的 `omen-gui` 与 `omen-overlay` 简体中文翻译，并提供 **English / Türkçe / Español / 简体中文** 同步文档。
+- **已验证 HyperX OMEN 16-ap1xxx（`8F21`，`#430`）与 `8D40` 更新：** 为 `8F21` 启用 `platform_profile`、GPU Dynamic Boost、双风扇 WMI、MUX 与四区 RGB，并完善 `8D40` MUX/RGB/`F.14` BIOS 档案。
+- **标准 `/sys/class/leds` 键盘后端（`#419`、`#431`）、电池剩余时间估算、界面弹窗修复（`#432`）与 CLI RGB 修复（`#433`）：** 支持标准 `led-class-multicolor` 与 `uleds` 自动让位，新增充放电剩余时间估算、GUI `ToastOverlay` 与 Pango 转义修复及 `omen-cli rgb set-global` / `fetch` 参数修正。
 
 ---
 
