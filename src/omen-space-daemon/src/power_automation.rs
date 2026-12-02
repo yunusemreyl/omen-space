@@ -64,6 +64,7 @@ impl PowerAutomationService {
         tokio::spawn(async move {
             loop {
                 sleep(Duration::from_secs(4)).await;
+                let _ = power_ac.recover_collapsed_rapl_if_needed().await;
                 let current_ac = is_ac_power_connected();
 
                 let mut state_lock = last_state.lock().await;

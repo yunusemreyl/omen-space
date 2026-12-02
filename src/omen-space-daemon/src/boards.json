@@ -1238,11 +1238,11 @@
                 "Cool"
             ],
             "allow_decoupled_wmi_thermal_policy_fallback": false,
-            "has_mux_switch": false,
+            "has_mux_switch": true,
             "supports_gpu_power_boost": true,
             "supports_advanced_optimus": false,
             "has_keyboard_backlight": true,
-            "has_four_zone_rgb": false,
+            "has_four_zone_rgb": true,
             "has_per_key_rgb": false,
             "has_light_bar": false,
             "supports_undervolt": false,
@@ -1254,7 +1254,7 @@
             "pl2_min_w": 25,
             "pl2_max_w": 115,
             "linux_assessment": null,
-            "notes": "GitHub #145 - OMEN Slim Gaming Laptop 16-an0xxx, ProductId 8D40, SKU 1H85302L6K. Exact conservative profile: WMI V1 fan/profile control retained (matches working family-fallback behavior), direct EC writes and independent curves disabled pending register-layout evidence, MUX/RGB/undervolt left unclaimed until this new thin-chassis line's hardware surface is confirmed. Reported Battery Care (Charge Limit) WMI failure and Performance-mode persistence are tracked separately — see 3.8.1-BUG-REPORTS.md."
+            "notes": "GitHub #145 / #435 - OMEN Slim Gaming Laptop 16-an0xxx, ProductId 8D40, SKU 1H85302L6K (Core Ultra 7 255H + RTX 5060). WMI V1 fan/profile control, GPU MUX (gpu_mux_mode/graphics_mode), and 4-zone RGB via hp-omen-extra confirmed; skips WMI 0x29/0x00 default PL reset to avoid firmware 0W PL1/PL2 collapse."
         },
         {
             "product_id": "8603",
@@ -3961,6 +3961,44 @@
             "pl2_max_w": 135,
             "linux_assessment": null,
             "notes": "Verified in Issue #416 — OMEN by HP Laptop 17-ck0xxx (i7-11800H + RTX 3070, BIOS F.50). Dual-fan WMI RPM/PWM (6000 RPM max), GPU MUX (gpu_mux_mode/graphics_mode), cool/balanced/performance profiles, i7-11800H undervolt/TCC/power limits, RGB, and battery care."
+        },
+        {
+            "product_id": "8F21",
+            "model_name": "HyperX OMEN Gaming Laptop 16-ap1xxx (8F21)",
+            "model_year": 2026,
+            "family": "OMEN16",
+            "supports_fan_control_wmi": true,
+            "supports_fan_control_ec": false,
+            "supports_fan_curves": true,
+            "supports_independent_fan_curves": false,
+            "supports_rpm_readback": true,
+            "fan_zone_count": 2,
+            "max_fan_speed_percent": 100,
+            "min_fan_speed_percent": 0,
+            "supports_performance_modes": true,
+            "performance_modes": [
+                "Default",
+                "Performance",
+                "Cool"
+            ],
+            "allow_decoupled_wmi_thermal_policy_fallback": false,
+            "has_mux_switch": true,
+            "supports_gpu_power_boost": true,
+            "supports_advanced_optimus": false,
+            "has_keyboard_backlight": true,
+            "has_four_zone_rgb": true,
+            "has_per_key_rgb": false,
+            "has_light_bar": false,
+            "supports_undervolt": false,
+            "supports_tcc_offset": true,
+            "supports_power_limits": true,
+            "supports_battery_care": true,
+            "pl1_min_w": 25,
+            "pl1_max_w": 140,
+            "pl2_min_w": 45,
+            "pl2_max_w": 175,
+            "linux_assessment": null,
+            "notes": "Verified in Issue #430 — HyperX OMEN Gaming Laptop 16-ap1xxx (AMD Ryzen 9 8940HX + RTX 5060, BIOS F.03). Dual-fan WMI RPM/PWM (6000 RPM max), GPU MUX (gpu_mux_mode/graphics_mode), and 4-zone RGB via hp-omen-extra confirmed; victus_s_thermal_profile_boards entry enables platform_profile and GPU boost sysfs."
         }
     ],
     "verified_boards": [
@@ -4053,7 +4091,8 @@
         "8D42",
         "8EDF",
         "8D07",
-        "88F7"
+        "88F7",
+        "8F21"
     ],
     "wmaa_abort_prone_boards": [
         "8C75",
