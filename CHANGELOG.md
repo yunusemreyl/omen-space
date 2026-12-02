@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Battery time remaining:** the daemon now estimates `time_to_empty_min` while discharging and `time_to_full_min` while charging (new fields in `BatteryTelemetry`, `null` when there is no estimate). The estimate uses the power draw averaged over ~30 s, so it does not jump with every 3 s sample, and restarts the average when the charger is plugged in or out; charging counts up to the battery charge limit when one is set. No estimate is given when full, held at the limit, idle (< 0.5 W) or beyond 24 h. Shown in **Monitoring** (new *Time Remaining* row and in the compact battery line, TR/EN/ES), in `omen-cli system battery` and in `omen-cli fetch`. Older daemons simply send no estimate.
+
 ## [2.6.3] - 2026-12-01
 
 ### Added

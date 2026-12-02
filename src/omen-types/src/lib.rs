@@ -97,6 +97,23 @@ pub struct BatteryTelemetry {
     pub cycle_count: Option<u32>,
     pub ac_online: bool,
     pub charge_limit_pct: Option<u8>,
+    /// Estimated minutes until empty while discharging (smoothed power draw).
+    pub time_to_empty_min: Option<u32>,
+    /// Estimated minutes until full while charging, up to the charge limit when
+    /// one is set.
+    pub time_to_full_min: Option<u32>,
+}
+
+/// `135` → `2 h 15 min`, `45` → `45 min`, with the given unit labels.
+pub fn format_minutes(minutes: u32, hour_unit: &str, min_unit: &str) -> String {
+    let (h, m) = (minutes / 60, minutes % 60);
+    if h == 0 {
+        format!("{} {}", m, min_unit)
+    } else if m == 0 {
+        format!("{} {}", h, hour_unit)
+    } else {
+        format!("{} {} {} {}", h, hour_unit, m, min_unit)
+    }
 }
 
 /// What kind of internal storage device a drive is. Unknown values sent by a newer daemon
@@ -1025,5 +1042,18 @@ mod unix_socket_probe_tests {
         assert!(!is_unix_socket_alive(std::path::Path::new(
             "/tmp/omen-nonexistent-sock-99999"
         )));
+    }
+}
+
+#[cfg(test)]
+mod format_minutes_tests {
+    use super::format_minutes;
+
+    #[test]
+    fn hours_and_minutes() {
+        assert_eq!(format_minutes(45, "h", "min"), "45 min");
+        assert_eq!(format_minutes(120, "h", "min"), "2 h");
+        assert_eq!(format_minutes(135, "sa", "dk"), "2 sa 15 dk");
+        assert_eq!(format_minutes(0, "h", "min"), "0 min");
     }
 }

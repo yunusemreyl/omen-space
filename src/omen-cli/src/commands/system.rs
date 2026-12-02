@@ -175,6 +175,9 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
                 if power_w > 0.0 {
                     println!("  \x1b[1mPower Rate:\x1b[0m     {:.2} W", power_w);
                 }
+                if let Some(t) = battery_time_text(bat) {
+                    println!("  \x1b[1mTime:\x1b[0m           {}", t);
+                }
                 if let Some(v) = bat["voltage_v"].as_f64() {
                     println!("  \x1b[1mVoltage:\x1b[0m        {:.2} V", v);
                 }
@@ -368,4 +371,44 @@ async fn import_settings(
         println!("Restart the daemon (omen-space-daemon) to apply them.");
     }
     Ok(())
+}
+
+/// "2 h 15 min left" / "45 min to full" / "1 h to 80%" from a `battery` JSON
+/// object, or `None` when the daemon gives no estimate (or is older).
+pub(crate) fn battery_time_text(bat: &serde_json::Value) -> Option<String> {
+    let fmt = |m: u64| omen_types::format_minutes(m.min(u32::MAX as u64) as u32, "h", "min");
+    if let Some(m) = bat["time_to_empty_min"].as_u64() {
+        return Some(format!("{} left", fmt(m)));
+    }
+    let m = bat["time_to_full_min"].as_u64()?;
+    Some(
+        match bat["charge_limit_pct"].as_u64().filter(|&l| l < 100) {
+            Some(lim) => format!("{} to {}%", fmt(m), lim),
+            None => format!("{} to full", fmt(m)),
+        },
+    )
+}
+
+#[cfg(test)]
+mod battery_time_tests {
+    use super::battery_time_text;
+    use serde_json::json;
+
+    #[test]
+    fn time_text_for_each_state() {
+        assert_eq!(
+            battery_time_text(&json!({"time_to_empty_min": 135})).as_deref(),
+            Some("2 h 15 min left")
+        );
+        assert_eq!(
+            battery_time_text(&json!({"time_to_full_min": 45})).as_deref(),
+            Some("45 min to full")
+        );
+        assert_eq!(
+            battery_time_text(&json!({"time_to_full_min": 60, "charge_limit_pct": 80})).as_deref(),
+            Some("1 h to 80%")
+        );
+        // Older daemons send neither field.
+        assert_eq!(battery_time_text(&json!({"charge_pct": 50})), None);
+    }
 }
