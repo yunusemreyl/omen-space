@@ -1,7 +1,6 @@
 use crate::capabilities::ModelCapabilities;
-use glob::glob;
 use log::{info, warn};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct RgbHardware {
@@ -10,6 +9,156 @@ pub struct RgbHardware {
     pub zone_count: u32,
     pub available: bool,
     pub board_id: String,
+    /// Keyboard zones exposed through the standard LED class (`/sys/class/leds`,
+    /// `led-class-multicolor`) by upstream `hp-wmi` or a future `hp-omen-extra`
+    /// (#419). When set, keyboard colour and brightness go here instead of the
+    /// platform `zoneN` / `all_zones` attributes; `driver_path` may still point at
+    /// the platform device for `win_lock` and the lightbar.
+    pub kbd_leds: Option<KbdLeds>,
+}
+
+/// Software zone order of the upstream 4-zone LED names: 0 = left, 1 = middle,
+/// 2 = right, 3 = WASD (the same order the GUI and effects use).
+const FOUR_ZONE_LED_SUFFIXES: [&str; 4] = ["left", "center", "right", "wasd"];
+
+/// Keyboard backlight LEDs under `/sys/class/leds`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KbdLeds {
+    /// One LED directory per software zone; `None` for a zone the driver did not
+    /// register. The LED name identifies the zone, so no per-board index mapping
+    /// (`map_four_zone_index`) is applied: the driver owns the WMI zone order.
+    pub zones: Vec<Option<PathBuf>>,
+    pub max_brightness: u32,
+    /// For each `multi_intensity` channel, the index into `(r, g, b)` it takes,
+    /// read from `multi_index`.
+    channel_order: [usize; 3],
+}
+
+impl KbdLeds {
+    /// Find the keyboard LEDs under `leds_root`, in order of preference:
+    /// 1. the upstream 4-zone names `hp::kbd_zoned_backlight-{left,center,right,wasd}`;
+    /// 2. numbered zones `hp::kbd_zoned_backlight-N` / `hp::kbd_backlight-N`
+    ///    (N = 0..7, software order), padded to 4 or 8 zones;
+    /// 3. a single-zone `hp::kbd_backlight`.
+    ///
+    /// Only multicolour LEDs (with `multi_intensity`) count.
+    pub fn discover(leds_root: &Path) -> Option<Self> {
+        let led = |name: &str| -> Option<PathBuf> {
+            let dir = leds_root.join(name);
+            dir.join("multi_intensity").exists().then_some(dir)
+        };
+
+        let named: Vec<Option<PathBuf>> = FOUR_ZONE_LED_SUFFIXES
+            .iter()
+            .map(|z| led(&format!("hp::kbd_zoned_backlight-{}", z)))
+            .collect();
+        let zones = if named.iter().any(Option::is_some) {
+            named
+        } else {
+            let mut numbered: Vec<Option<PathBuf>> = (0..8)
+                .map(|i| {
+                    led(&format!("hp::kbd_zoned_backlight-{}", i))
+                        .or_else(|| led(&format!("hp::kbd_backlight-{}", i)))
+                })
+                .collect();
+            match numbered.iter().rposition(Option::is_some) {
+                Some(last) => {
+                    numbered.truncate(if last < 4 { 4 } else { 8 });
+                    numbered
+                }
+                None => vec![Some(led("hp::kbd_backlight")?)],
+            }
+        };
+
+        let first = zones.iter().flatten().next()?.clone();
+        let max_brightness = std::fs::read_to_string(first.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&m| m > 0)
+            .unwrap_or(255);
+        let channel_order = std::fs::read_to_string(first.join("multi_index"))
+            .ok()
+            .and_then(|s| parse_multi_index(&s))
+            .unwrap_or([0, 1, 2]);
+        Some(Self {
+            zones,
+            max_brightness,
+            channel_order,
+        })
+    }
+
+    pub fn zone_count(&self) -> u32 {
+        self.zones.len() as u32
+    }
+
+    /// Set one zone's colour. The daemon pre-scales colours by its own brightness,
+    /// exactly as for the platform attributes.
+    pub fn write_color(&self, zone: usize, rgb: (u8, u8, u8)) {
+        let Some(Some(dir)) = self.zones.get(zone) else {
+            return;
+        };
+        let c = [rgb.0, rgb.1, rgb.2];
+        let v = self.channel_order.map(|i| c[i]);
+        let _ = std::fs::write(
+            dir.join("multi_intensity"),
+            format!("{} {} {}", v[0], v[1], v[2]),
+        );
+    }
+
+    /// Switch every zone on (`max_brightness`) or off. Colours are already
+    /// pre-scaled by the daemon's 0-100 brightness, so `brightness` is only the
+    /// on/off gate and dimming is never applied twice.
+    pub fn write_on(&self, on: bool) {
+        let level = if on { self.max_brightness } else { 0 };
+        for dir in self.zones.iter().flatten() {
+            let _ = std::fs::write(dir.join("brightness"), level.to_string());
+        }
+    }
+}
+
+/// `multi_index` lists the channel colours, e.g. `red green blue`.
+fn parse_multi_index(s: &str) -> Option<[usize; 3]> {
+    let mut order = [0usize; 3];
+    let mut seen = [false; 3];
+    let mut n = 0;
+    for (slot, word) in s.split_whitespace().enumerate() {
+        if slot >= 3 {
+            return None;
+        }
+        let idx = match word {
+            "red" => 0,
+            "green" => 1,
+            "blue" => 2,
+            _ => return None,
+        };
+        if seen[idx] {
+            return None;
+        }
+        seen[idx] = true;
+        order[slot] = idx;
+        n += 1;
+    }
+    (n == 3).then_some(order)
+}
+
+/// True when a kernel driver has registered a real keyboard backlight LED
+/// (`hp::kbd_*`), so the daemon's `uleds` stand-in is not needed.
+pub fn native_kbd_led_present(leds_root: &Path) -> bool {
+    std::fs::read_dir(leds_root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("hp::kbd_"))
+        })
+        .unwrap_or(false)
+}
+
+/// Platform device exposes keyboard zone attributes (`hp-omen-extra` still owns
+/// the keyboard rather than yielding it to LED-class drivers).
+fn platform_has_kbd_zones(dir: &Path) -> bool {
+    ["all_zones", "zone0", "zone00"]
+        .iter()
+        .any(|a| dir.join(a).exists())
 }
 
 pub fn parse_hex_color(hex: &str) -> (u8, u8, u8) {
@@ -94,7 +243,8 @@ impl RgbHardware {
         if !hw.available {
             return hw;
         }
-        if !hw.is_new_driver {
+        // LED-class zones are counted from the LEDs themselves.
+        if !hw.is_new_driver && hw.kbd_leds.is_none() {
             hw.zone_count = match zone_override {
                 Some(n) if n == 1 || n == 4 || n == 8 => n,
                 _ if hw.zone_count == 1 => 1,
@@ -105,6 +255,16 @@ impl RgbHardware {
     }
 
     pub fn detect_with_caps(board_id: &str, caps: &ModelCapabilities, allow_sysfs: bool) -> Self {
+        Self::detect_at(Path::new("/sys"), board_id, caps, allow_sysfs)
+    }
+
+    /// Detection against a sysfs tree rooted at `sys` (tests use a temp dir).
+    pub fn detect_at(
+        sys: &Path,
+        board_id: &str,
+        caps: &ModelCapabilities,
+        allow_sysfs: bool,
+    ) -> Self {
         if caps.disable_wmi_rgb || !allow_sysfs {
             return Self {
                 driver_path: None,
@@ -112,34 +272,72 @@ impl RgbHardware {
                 zone_count: 0,
                 available: false,
                 board_id: board_id.to_string(),
+                kbd_leds: None,
             };
         }
 
-        let new_path = "/sys/devices/platform/omen-rgb-keyboard/rgb_zones";
-        let custom_path = "/sys/devices/platform/hp-omen-extra";
-        let hp_path2 = "/sys/devices/platform/hp_omen_extra";
+        let path_str = |rel: &str| sys.join(rel).to_string_lossy().to_string();
+        let new_path = path_str("devices/platform/omen-rgb-keyboard/rgb_zones");
+        let custom_path = path_str("devices/platform/hp-omen-extra");
+        let hp_path2 = path_str("devices/platform/hp_omen_extra");
+        let leds = KbdLeds::discover(&sys.join("class/leds"));
         let max_zones = max_zones_for_caps(caps);
 
-        if Path::new(new_path).exists() {
-            let mut zone_count =
-                if Path::new("/sys/devices/platform/omen-rgb-keyboard/rgb_zones/zone04").exists() {
-                    8
-                } else {
-                    4
-                };
+        if Path::new(&new_path).exists() {
+            let mut zone_count = if Path::new(&new_path).join("zone04").exists() {
+                8
+            } else {
+                4
+            };
             if zone_count > max_zones {
                 zone_count = max_zones;
             }
             return Self {
-                driver_path: Some(new_path.to_string()),
+                driver_path: Some(new_path),
                 is_new_driver: true,
                 zone_count,
                 available: true,
                 board_id: board_id.to_string(),
+                kbd_leds: None,
             };
         }
-        for p in [custom_path, hp_path2] {
-            if Path::new(p).exists() {
+        let platform = [custom_path, hp_path2]
+            .into_iter()
+            .find(|p| Path::new(p).exists());
+
+        // Keyboard LEDs win unless the platform device still exposes its own zone
+        // attributes (then it owns the keyboard and keeps its batched `all_zones`).
+        if let Some(leds) = leds {
+            let platform_owns_kbd = platform
+                .as_deref()
+                .is_some_and(|p| platform_has_kbd_zones(Path::new(p)));
+            if platform_owns_kbd {
+                warn!(
+                    "RGB: keyboard LEDs exist in /sys/class/leds but the platform device also \
+                     exposes keyboard zones; using the platform zones. Two drivers may be \
+                     driving the keyboard (#419)."
+                );
+            } else {
+                let zone_count = leds.zone_count().min(max_zones).max(1);
+                info!(
+                    "RGB: keyboard via LED class ({} zone(s), max_brightness {})",
+                    leds.zone_count(),
+                    leds.max_brightness
+                );
+                return Self {
+                    driver_path: platform,
+                    is_new_driver: false,
+                    zone_count,
+                    available: true,
+                    board_id: board_id.to_string(),
+                    kbd_leds: Some(leds),
+                };
+            }
+        }
+
+        if let Some(p) = platform {
+            let p = p.as_str();
+            {
                 let mut zone_count = if caps.rgb_zone_count == Some(1) {
                     1
                 } else if caps.has_four_zone_rgb {
@@ -160,17 +358,7 @@ impl RgbHardware {
                     zone_count,
                     available: true,
                     board_id: board_id.to_string(),
-                };
-            }
-        }
-        if let Ok(mut entries) = glob("/sys/class/leds/hp::kbd_backlight*") {
-            if let Some(Ok(path)) = entries.next() {
-                return Self {
-                    driver_path: Some(path.to_string_lossy().to_string()),
-                    is_new_driver: false,
-                    zone_count: 4,
-                    available: true,
-                    board_id: board_id.to_string(),
+                    kbd_leds: None,
                 };
             }
         }
@@ -180,6 +368,7 @@ impl RgbHardware {
             zone_count: 4,
             available: false,
             board_id: board_id.to_string(),
+            kbd_leds: None,
         }
     }
 
@@ -201,6 +390,10 @@ impl RgbHardware {
     }
 
     pub fn write_zone(&self, zone: usize, hex_color: &str) {
+        if let Some(ref leds) = self.kbd_leds {
+            leds.write_color(zone, parse_hex_color(hex_color));
+            return;
+        }
         let Some(ref base) = self.driver_path else {
             return;
         };
@@ -223,6 +416,12 @@ impl RgbHardware {
     }
 
     pub fn write_all(&self, hex_color: &str) {
+        if self.kbd_leds.is_some() {
+            for i in 0..self.zone_count as usize {
+                self.write_zone(i, hex_color);
+            }
+            return;
+        }
         let Some(ref base) = self.driver_path else {
             return;
         };
@@ -256,6 +455,16 @@ impl RgbHardware {
         let _ = std::fs::write(&path, val_str);
     }
 
+    /// Keyboard on/off/brightness. With LED-class zones this is an on/off gate on
+    /// every zone (colours are pre-scaled); otherwise it is the platform
+    /// `brightness` attribute, as before.
+    pub fn write_kbd_brightness(&self, value: u32) {
+        match self.kbd_leds {
+            Some(ref leds) => leds.write_on(value > 0),
+            None => self.write_brightness(value),
+        }
+    }
+
     pub fn write_win_lock(&self, locked: bool) {
         let Some(ref base) = self.driver_path else {
             return;
@@ -274,6 +483,12 @@ impl RgbHardware {
 
     pub fn write_zones_rgb(&self, colors: &[(u8, u8, u8)]) {
         use std::fmt::Write;
+        if let Some(ref leds) = self.kbd_leds {
+            for (i, &rgb) in colors.iter().enumerate().take(self.zone_count as usize) {
+                leds.write_color(i, rgb);
+            }
+            return;
+        }
         let Some(ref base) = self.driver_path else {
             return;
         };
@@ -312,6 +527,12 @@ impl RgbHardware {
     }
 
     pub fn write_zones_batch(&self, colors: &[String]) {
+        if self.kbd_leds.is_some() {
+            for (i, c) in colors.iter().enumerate().take(self.zone_count as usize) {
+                self.write_zone(i, c);
+            }
+            return;
+        }
         let Some(ref base) = self.driver_path else {
             return;
         };
@@ -541,6 +762,7 @@ mod tests {
             zone_count: 8,
             available: true,
             board_id: "TEST".into(),
+            kbd_leds: None,
         };
         assert!(hw8.has_all_zones_node());
         let cols8: Vec<(u8, u8, u8)> = (0..8).map(|i| (i as u8 + 1, 0x10, 0x20)).collect();
@@ -558,6 +780,7 @@ mod tests {
             zone_count: 4,
             available: true,
             board_id: "TEST".into(),
+            kbd_leds: None,
         };
         let cols4 = [
             (0x11, 0x00, 0x00),
@@ -570,5 +793,193 @@ mod tests {
         assert_eq!(p4, "330000 220000 110000 440000");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── LED-class keyboard backend (#419) ──────────────────────────────────
+
+    struct FakeSys(std::path::PathBuf);
+
+    impl FakeSys {
+        fn new(tag: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("omen-leds-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("class/leds")).unwrap();
+            Self(root)
+        }
+        fn led(&self, name: &str, index: &str) -> std::path::PathBuf {
+            let dir = self.0.join("class/leds").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (f, v) in [
+                ("multi_intensity", "0 0 0"),
+                ("multi_index", index),
+                ("brightness", "0"),
+                ("max_brightness", "255"),
+            ] {
+                std::fs::write(dir.join(f), v).unwrap();
+            }
+            dir
+        }
+        fn platform(&self, attrs: &[&str]) -> std::path::PathBuf {
+            let dir = self.0.join("devices/platform/hp-omen-extra");
+            std::fs::create_dir_all(&dir).unwrap();
+            for a in attrs {
+                std::fs::write(dir.join(a), "").unwrap();
+            }
+            dir
+        }
+        fn read(dir: &std::path::Path, f: &str) -> String {
+            std::fs::read_to_string(dir.join(f)).unwrap()
+        }
+    }
+
+    impl Drop for FakeSys {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn four_zone_leds_are_written_by_name_without_board_index_mapping() {
+        let sys = FakeSys::new("four");
+        let dirs: Vec<_> = FOUR_ZONE_LED_SUFFIXES
+            .iter()
+            .map(|z| sys.led(&format!("hp::kbd_zoned_backlight-{}", z), "red green blue"))
+            .collect();
+        // 8EDD reverses the WMI zone order on the platform path; the LED names
+        // already identify the zones, so that mapping must not be applied here.
+        let caps = crate::capabilities::detect("8EDD", "", "");
+        let hw = RgbHardware::detect_at(&sys.0, "8EDD", &caps, true);
+        assert!(hw.available);
+        assert!(hw.kbd_leds.is_some());
+        assert_eq!(hw.zone_count, 4);
+        assert!(!hw.has_all_zones_node());
+
+        hw.write_zones_rgb(&[(1, 2, 3), (4, 5, 6), (7, 8, 9), (10, 11, 12)]);
+        assert_eq!(FakeSys::read(&dirs[0], "multi_intensity"), "1 2 3"); // left
+        assert_eq!(FakeSys::read(&dirs[1], "multi_intensity"), "4 5 6"); // center
+        assert_eq!(FakeSys::read(&dirs[2], "multi_intensity"), "7 8 9"); // right
+        assert_eq!(FakeSys::read(&dirs[3], "multi_intensity"), "10 11 12"); // wasd
+
+        hw.write_zone(3, "FF8000");
+        assert_eq!(FakeSys::read(&dirs[3], "multi_intensity"), "255 128 0");
+        hw.write_zones_batch(&vec!["00FF00".to_string(); 4]);
+        assert_eq!(FakeSys::read(&dirs[0], "multi_intensity"), "0 255 0");
+
+        hw.write_kbd_brightness(1);
+        assert!(dirs.iter().all(|d| FakeSys::read(d, "brightness") == "255"));
+        hw.write_kbd_brightness(0);
+        hw.write_all("000000");
+        assert!(dirs.iter().all(|d| FakeSys::read(d, "brightness") == "0"));
+        assert!(dirs
+            .iter()
+            .all(|d| FakeSys::read(d, "multi_intensity") == "0 0 0"));
+    }
+
+    #[test]
+    fn platform_zone_attributes_keep_priority_over_leds() {
+        let sys = FakeSys::new("both");
+        sys.led("hp::kbd_zoned_backlight-left", "red green blue");
+        let plat = sys.platform(&["all_zones", "zone0"]);
+        let caps = crate::capabilities::detect("878A", "", "");
+        let hw = RgbHardware::detect_at(&sys.0, "878A", &caps, true);
+        assert!(
+            hw.kbd_leds.is_none(),
+            "hp-omen-extra still owns the keyboard"
+        );
+        assert_eq!(hw.driver_path.as_deref(), Some(plat.to_str().unwrap()));
+        assert!(hw.has_all_zones_node());
+    }
+
+    #[test]
+    fn yielded_platform_device_keeps_win_lock_while_leds_drive_the_keyboard() {
+        let sys = FakeSys::new("yield");
+        let left = sys.led("hp::kbd_zoned_backlight-left", "red green blue");
+        let plat = sys.platform(&["win_lock", "brightness"]);
+        let caps = crate::capabilities::detect("878A", "", "");
+        let hw = RgbHardware::detect_at(&sys.0, "878A", &caps, true);
+        assert!(hw.kbd_leds.is_some());
+        assert_eq!(hw.driver_path.as_deref(), Some(plat.to_str().unwrap()));
+
+        hw.write_win_lock(true);
+        assert_eq!(FakeSys::read(&plat, "win_lock"), "1");
+        hw.write_kbd_brightness(1);
+        assert_eq!(FakeSys::read(&left, "brightness"), "255");
+        assert_eq!(
+            FakeSys::read(&plat, "brightness"),
+            "",
+            "keyboard brightness must not go to the platform attribute"
+        );
+        // Zones the driver did not register are skipped silently.
+        hw.write_zone(2, "FFFFFF");
+    }
+
+    #[test]
+    fn single_zone_led_honours_multi_index_order_and_max_brightness() {
+        let sys = FakeSys::new("single");
+        let kbd = sys.led("hp::kbd_backlight", "blue green red");
+        std::fs::write(kbd.join("max_brightness"), "3").unwrap();
+        let caps = crate::capabilities::detect("TEST", "", "");
+        let hw = RgbHardware::detect_at(&sys.0, "TEST", &caps, true);
+        assert_eq!(hw.zone_count, 1);
+        hw.write_zone(0, "102030");
+        assert_eq!(FakeSys::read(&kbd, "multi_intensity"), "48 32 16");
+        hw.write_kbd_brightness(70);
+        assert_eq!(FakeSys::read(&kbd, "brightness"), "3");
+    }
+
+    #[test]
+    fn numbered_leds_pad_to_a_supported_zone_count() {
+        let sys = FakeSys::new("numbered");
+        for i in 0..6 {
+            sys.led(&format!("hp::kbd_zoned_backlight-{}", i), "red green blue");
+        }
+        let leds = KbdLeds::discover(&sys.0.join("class/leds")).unwrap();
+        assert_eq!(leds.zone_count(), 8);
+        assert!(leds.zones[5].is_some() && leds.zones[6].is_none());
+
+        let sys2 = FakeSys::new("numbered2");
+        sys2.led("hp::kbd_backlight-0", "red green blue");
+        sys2.led("hp::kbd_backlight-1", "red green blue");
+        assert_eq!(
+            KbdLeds::discover(&sys2.0.join("class/leds"))
+                .unwrap()
+                .zone_count(),
+            4
+        );
+    }
+
+    #[test]
+    fn monochrome_or_missing_leds_are_not_a_keyboard_backend() {
+        let sys = FakeSys::new("mono");
+        // The daemon's own uleds stand-in and a single-colour LED.
+        std::fs::create_dir_all(sys.0.join("class/leds/omen::kbd_backlight")).unwrap();
+        let mono = sys.0.join("class/leds/hp::kbd_backlight");
+        std::fs::create_dir_all(&mono).unwrap();
+        std::fs::write(mono.join("brightness"), "0").unwrap();
+        assert!(KbdLeds::discover(&sys.0.join("class/leds")).is_none());
+        let caps = crate::capabilities::detect("878A", "", "");
+        assert!(!RgbHardware::detect_at(&sys.0, "878A", &caps, true).available);
+    }
+
+    #[test]
+    fn native_keyboard_led_detection_ignores_the_uleds_stand_in() {
+        let sys = FakeSys::new("native");
+        let leds = sys.0.join("class/leds");
+        std::fs::create_dir_all(leds.join("omen::kbd_backlight")).unwrap();
+        std::fs::create_dir_all(leds.join("input3::capslock")).unwrap();
+        assert!(!native_kbd_led_present(&leds));
+        std::fs::create_dir_all(leds.join("hp::kbd_backlight")).unwrap();
+        assert!(native_kbd_led_present(&leds));
+        assert!(!native_kbd_led_present(&sys.0.join("missing")));
+    }
+
+    #[test]
+    fn multi_index_parsing() {
+        assert_eq!(parse_multi_index("red green blue\n"), Some([0, 1, 2]));
+        assert_eq!(parse_multi_index("blue red green"), Some([2, 0, 1]));
+        assert_eq!(parse_multi_index("red green"), None);
+        assert_eq!(parse_multi_index("red red blue"), None);
+        assert_eq!(parse_multi_index("red green blue white"), None);
     }
 }

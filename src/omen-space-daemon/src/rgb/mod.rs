@@ -368,6 +368,13 @@ impl RgbService {
     }
 
     async fn uleds_monitor_loop(inner: Arc<Mutex<RgbInner>>, wakeup: Arc<tokio::sync::Notify>) {
+        // A kernel driver already exposes the keyboard as a real LED (upstream
+        // hp-wmi or an LED-class hp-omen-extra, #419): desktops use that one, and
+        // a second `omen::kbd_backlight` would show up as a duplicate slider.
+        if hardware::native_kbd_led_present(Path::new("/sys/class/leds")) {
+            info!("uleds: native keyboard LED present in /sys/class/leds, not registering omen::kbd_backlight");
+            return;
+        }
         #[repr(C)]
         struct UledsUserDev {
             name: [u8; 64],
@@ -1225,7 +1232,7 @@ impl RgbService {
         }
 
         if !power || brightness == 0 {
-            hw.write_brightness(0);
+            hw.write_kbd_brightness(0);
             hw.write_all("000000");
             return;
         }
@@ -1242,7 +1249,7 @@ impl RgbService {
                 hw.write_zones_batch(&zone_colors);
             }
         } else {
-            hw.write_brightness(1);
+            hw.write_kbd_brightness(1);
             if mode == "static" {
                 let scaler = (brightness as f64 / 100.0).clamp(0.0, 1.0);
                 let count = (hw.zone_count as usize).clamp(1, 8);
@@ -1459,6 +1466,7 @@ impl RgbService {
             "driver_path": g.hw.driver_path.clone().unwrap_or_default(),
             "is_new_driver": g.hw.is_new_driver,
             "zone_count": g.hw.zone_count,
+            "kbd_led_class": g.hw.kbd_leds.is_some(),
             "zone_count_override": g.config.zone_count_override,
             "per_key_available": g.hid_per_key.is_available(),
             "is_lamparray": g.hid_per_key.is_lamparray(),
@@ -1878,6 +1886,7 @@ mod regression_rgb {
                 zone_count: 0,
                 available: false,
                 board_id: "TEST".into(),
+                kbd_leds: None,
             },
             hid_per_key: Arc::new(HidPerKeyBackend::for_test(
                 vec![path.to_string_lossy().to_string()],
@@ -1934,6 +1943,7 @@ mod regression_rgb {
                 zone_count: 0,
                 available: false,
                 board_id: "TEST".into(),
+                kbd_leds: None,
             },
             hid_per_key: Arc::new(HidPerKeyBackend::for_test(
                 vec![path.to_string_lossy().to_string()],
@@ -1975,6 +1985,7 @@ mod regression_rgb {
             zone_count: 8,
             available: true,
             board_id: "TEST".into(),
+            kbd_leds: None,
         };
         let colors = (0..8).map(|i| format!("{:06X}", i + 1)).collect::<Vec<_>>();
         h.write_zones_batch(&colors);
@@ -2020,6 +2031,7 @@ mod regression_rgb {
             zone_count: 4,
             available: true,
             board_id: "8E9A".into(),
+            kbd_leds: None,
         };
         let cols = vec![
             "111111".into(),
@@ -2036,6 +2048,7 @@ mod regression_rgb {
             zone_count: 4,
             available: true,
             board_id: "8D88".into(),
+            kbd_leds: None,
         };
         h_8d88.write_lightbar_zones(&cols);
         let p_8d88 = std::fs::read_to_string(dir.join("all_zones")).unwrap();
@@ -2087,6 +2100,7 @@ mod regression_rgb {
                 zone_count: 4,
                 available: true,
                 board_id: "TEST".into(),
+                kbd_leds: None,
             },
             hid_per_key: Arc::new(HidPerKeyBackend::for_test(vec![], None, false)),
             config: RgbConfig {
@@ -2147,6 +2161,7 @@ mod regression_rgb {
                 zone_count: 0,
                 available: false,
                 board_id: "TEST".into(),
+                kbd_leds: None,
             },
             hid_per_key: Arc::new(HidPerKeyBackend::for_test(
                 vec![path.to_string_lossy().to_string()],
@@ -2334,6 +2349,7 @@ mod regression_rgb {
                 zone_count: 0,
                 available: false,
                 board_id: "TEST".into(),
+                kbd_leds: None,
             },
             hid_per_key: hid_per_key.clone(),
             config: RgbConfig {
@@ -2394,6 +2410,7 @@ mod regression_rgb {
                 zone_count: 0,
                 available: false,
                 board_id: "TEST".into(),
+                kbd_leds: None,
             },
             hid_per_key: Arc::new(HidPerKeyBackend::for_test(
                 vec![path.to_string_lossy().to_string()],
