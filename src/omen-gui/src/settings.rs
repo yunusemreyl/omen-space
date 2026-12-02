@@ -318,6 +318,7 @@ fn build_general_page(
         Language::Tr.display_name(),
         Language::En.display_name(),
         Language::Es.display_name(),
+        Language::Zh.display_name(),
     ]);
     lang_row.set_model(Some(&lang_model));
     lang_row.set_selected(i18n::get_selected_language().to_index());

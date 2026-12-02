@@ -3,6 +3,7 @@ pub enum Lang {
     Tr,
     En,
     Es,
+    Zh,
 }
 
 /// Parses a language or POSIX locale identifier (e.g. `"tr"`, `"tr_TR.UTF-8"`,
@@ -34,6 +35,13 @@ pub fn parse_lang_code(raw: &str) -> Option<Lang> {
         || lower.contains("spanish")
     {
         Some(Lang::Es)
+    } else if lower == "zh"
+        || lower.starts_with("zh_")
+        || lower.starts_with("zh-")
+        || lower.starts_with("zh.")
+        || lower.contains("chinese")
+    {
+        Some(Lang::Zh)
     } else {
         None
     }
@@ -88,6 +96,9 @@ mod tests {
         }
         for s in ["es", "ES", "es_ES", "es_MX.UTF-8", "es-419", "Spanish"] {
             assert_eq!(parse_lang_code(s), Some(Lang::Es), "failed for {s}");
+        }
+        for s in ["zh", "ZH", "zh_CN", "zh_CN.UTF-8", "zh-Hans", "Chinese"] {
+            assert_eq!(parse_lang_code(s), Some(Lang::Zh), "failed for {s}");
         }
         for s in ["", "   ", "auto", "C", "POSIX", "fr_FR.UTF-8", "de"] {
             assert_eq!(parse_lang_code(s), None, "expected None for {s}");
