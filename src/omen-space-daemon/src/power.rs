@@ -1349,11 +1349,8 @@ impl PowerService {
         current_pl: Option<(u32, u32)>,
     ) -> crate::tuning_limits::PowerLimitBounds {
         let specs = crate::sysmon::get_hardware_specs();
-        let caps = crate::capabilities::detect(
-            &specs.board_name,
-            &specs.product_name,
-            &specs.cpu_spec,
-        );
+        let caps =
+            crate::capabilities::detect(&specs.board_name, &specs.product_name, &specs.cpu_spec);
         let hw_rapl_max = crate::tuning_limits::read_rapl_hw_max_w();
         let baseline = self.rapl_baseline.as_ref().map(|(b, _)| (b.pl1_w, b.pl2_w));
         crate::tuning_limits::resolve_power_limits(

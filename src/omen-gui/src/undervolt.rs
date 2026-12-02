@@ -37,19 +37,14 @@ fn is_cpu_locked(cpu: &str) -> bool {
     name_part.contains("ULTRA")
 }
 
-fn format_power_sub(
-    key: &'static str,
-    min_w: f64,
-    max_w: f64,
-    observed_w: Option<f64>,
-) -> String {
+fn format_power_sub(key: &'static str, min_w: f64, max_w: f64, observed_w: Option<f64>) -> String {
     let base = i18n::t(key)
         .replace("{min}", &(min_w.round() as i32).to_string())
         .replace("{max}", &(max_w.round() as i32).to_string());
     match observed_w {
         Some(obs) => {
-            let obs_txt = i18n::t("pl_observed_suffix")
-                .replace("{}", &(obs.round() as i32).to_string());
+            let obs_txt =
+                i18n::t("pl_observed_suffix").replace("{}", &(obs.round() as i32).to_string());
             format!("{} ({})", base, obs_txt)
         }
         None => base,
@@ -830,7 +825,10 @@ pub fn build_page() -> gtk::Box {
                     .get("cache_min")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(-150.0);
-                let cache_max = state.get("cache_max").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let cache_max = state
+                    .get("cache_max")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
                 let cache_step = state
                     .get("cache_step")
                     .and_then(|v| v.as_f64())
@@ -1010,13 +1008,19 @@ pub fn build_page() -> gtk::Box {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
                 );
-                let pl1_min = state.get("pl1_min_w").and_then(|v| v.as_f64()).unwrap_or(15.0);
+                let pl1_min = state
+                    .get("pl1_min_w")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(15.0);
                 let pl1_max = state
                     .get("pl1_max_w")
                     .and_then(|v| v.as_f64())
                     .filter(|&m| m > pl1_min)
                     .unwrap_or(160.0);
-                let pl2_min = state.get("pl2_min_w").and_then(|v| v.as_f64()).unwrap_or(25.0);
+                let pl2_min = state
+                    .get("pl2_min_w")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(25.0);
                 let pl2_max = state
                     .get("pl2_max_w")
                     .and_then(|v| v.as_f64())

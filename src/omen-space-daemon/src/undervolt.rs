@@ -421,11 +421,8 @@ impl UndervoltService {
         current_tcc: Option<i32>,
     ) -> crate::tuning_limits::UndervoltBounds {
         let specs = crate::sysmon::get_hardware_specs();
-        let caps = crate::capabilities::detect(
-            &specs.board_name,
-            &specs.product_name,
-            &specs.cpu_spec,
-        );
+        let caps =
+            crate::capabilities::detect(&specs.board_name, &specs.product_name, &specs.cpu_spec);
         let kernel_tcc_max = if self.is_amd {
             None
         } else {

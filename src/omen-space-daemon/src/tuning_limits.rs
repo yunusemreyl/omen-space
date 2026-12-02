@@ -38,10 +38,7 @@ pub struct UndervoltBounds {
 
 /// Read `constraint_{0,1}_max_power_uw` from Linux `intel-rapl` sysfs as watts.
 pub fn read_rapl_hw_max_w() -> (Option<u32>, Option<u32>) {
-    read_rapl_hw_max_w_at(
-        Path::new(RAPL_PL1_MAX_PATH),
-        Path::new(RAPL_PL2_MAX_PATH),
-    )
+    read_rapl_hw_max_w_at(Path::new(RAPL_PL1_MAX_PATH), Path::new(RAPL_PL2_MAX_PATH))
 }
 
 fn read_rapl_hw_max_w_at(pl1_path: &Path, pl2_path: &Path) -> (Option<u32>, Option<u32>) {
@@ -465,11 +462,7 @@ mod tests {
 
     #[test]
     fn hardware_rapl_baseline_and_current_never_get_clipped() {
-        let caps = detect(
-            "878A",
-            "OMEN Laptop 15-ek0xxx",
-            "Intel Core i7-10750H",
-        );
+        let caps = detect("878A", "OMEN Laptop 15-ek0xxx", "Intel Core i7-10750H");
         // Nominal 878A is 15..75 / 25..110; hardware baseline or RAPL max expands cleanly,
         // while a low RAPL max (e.g. 45 W TDP reported by MSR_PKG_POWER_INFO) never shrinks it.
         let bounds = resolve_power_limits(
@@ -489,11 +482,7 @@ mod tests {
 
     #[test]
     fn shared_board_with_hx_cpu_raises_pl_ceiling() {
-        let caps = detect(
-            "8DD0",
-            "OMEN 17-cm3xxx",
-            "14th Gen Intel Core i9-14900HX",
-        );
+        let caps = detect("8DD0", "OMEN 17-cm3xxx", "14th Gen Intel Core i9-14900HX");
         let bounds = resolve_power_limits(
             &caps,
             "14th Gen Intel Core i9-14900HX",
@@ -528,11 +517,7 @@ mod tests {
 
     #[test]
     fn intel_and_amd_undervolt_bounds_match_generation_and_tjmax() {
-        let caps14 = detect(
-            "8C77",
-            "OMEN 16-wf1xxx",
-            "14th Gen Intel Core i7-14700HX",
-        );
+        let caps14 = detect("8C77", "OMEN 16-wf1xxx", "14th Gen Intel Core i7-14700HX");
         let uv14 = resolve_undervolt_limits(
             &caps14,
             "14th Gen Intel Core i7-14700HX",
@@ -584,7 +569,10 @@ mod tests {
             None,
             None,
         );
-        assert_eq!((uv_amd.core_min, uv_amd.core_max, uv_amd.core_step), (-30, 30, 1));
+        assert_eq!(
+            (uv_amd.core_min, uv_amd.core_max, uv_amd.core_step),
+            (-30, 30, 1)
+        );
         assert!(uv_amd.co_supported);
         assert_eq!(uv_amd.tcc_max, 25);
         assert_eq!(uv_amd.tj_max, 105);
@@ -612,7 +600,10 @@ mod tests {
         let rapl2 = root.join("c1");
         std::fs::write(&rapl1, "140000000\n").unwrap();
         std::fs::write(&rapl2, "175000000\n").unwrap();
-        assert_eq!(read_rapl_hw_max_w_at(&rapl1, &rapl2), (Some(140), Some(175)));
+        assert_eq!(
+            read_rapl_hw_max_w_at(&rapl1, &rapl2),
+            (Some(140), Some(175))
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
