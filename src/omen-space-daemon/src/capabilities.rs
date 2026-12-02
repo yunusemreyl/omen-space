@@ -55,6 +55,18 @@ pub struct ModelCapabilities {
     pub supports_tcc_offset: bool,
     pub supports_power_limits: bool,
     pub supports_battery_care: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pl1_min_w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pl1_max_w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pl2_min_w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pl2_max_w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undervolt_min_mv: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcc_max_offset: Option<i32>,
 
     pub notes: String,
 }
@@ -105,6 +117,12 @@ impl Default for ModelCapabilities {
             supports_tcc_offset: true,
             supports_power_limits: true,
             supports_battery_care: true,
+            pl1_min_w: None,
+            pl1_max_w: None,
+            pl2_min_w: None,
+            pl2_max_w: None,
+            undervolt_min_mv: None,
+            tcc_max_offset: None,
 
             notes: "".to_string(),
         }

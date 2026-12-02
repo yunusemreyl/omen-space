@@ -409,6 +409,43 @@ mod tests {
     }
 
     #[test]
+    fn boards_json_all_models_have_valid_power_limits() {
+        let json = boards_json();
+        let models = json["models"].as_array().expect("models must be array");
+        assert!(!models.is_empty());
+        for m in models {
+            let id = m["product_id"].as_str().unwrap_or("?");
+            let pl1_min = m["pl1_min_w"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("Missing pl1_min_w on {}", id));
+            let pl1_max = m["pl1_max_w"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("Missing pl1_max_w on {}", id));
+            let pl2_min = m["pl2_min_w"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("Missing pl2_min_w on {}", id));
+            let pl2_max = m["pl2_max_w"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("Missing pl2_max_w on {}", id));
+            assert!(
+                (5..pl1_max).contains(&pl1_min) && pl1_max <= 250,
+                "Invalid PL1 bounds on {}: {}..{}",
+                id,
+                pl1_min,
+                pl1_max
+            );
+            assert!(
+                pl1_min <= pl2_min && pl2_min < pl2_max && pl1_max <= pl2_max && pl2_max <= 300,
+                "Invalid PL2 bounds on {}: {}..{} (PL1 max {})",
+                id,
+                pl2_min,
+                pl2_max,
+                pl1_max
+            );
+        }
+    }
+
+    #[test]
     fn verified_boards_all_have_model_entry() {
         let json = boards_json();
         let verified = json["verified_boards"]
