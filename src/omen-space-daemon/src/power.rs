@@ -277,6 +277,68 @@ impl PowerConfig {
     }
 }
 
+const RAPL_COLLAPSE_THRESHOLD_UW: u64 = 5_000_000;
+
+/// Detect collapsed (`< 5 W`, e.g. `0 W`) Intel RAPL limits across MSR and MMIO
+/// powercap domains and restore safe target wattage limits (#435).
+pub(crate) fn recover_collapsed_rapl_in(
+    rapl_roots: &[&Path],
+    target_pl1_w: u32,
+    target_pl2_w: u32,
+) -> bool {
+    let target_pl1_w = target_pl1_w.clamp(5, 250);
+    let target_pl2_w = target_pl2_w.clamp(target_pl1_w, 250);
+    let pl1_target_uw = u64::from(target_pl1_w) * 1_000_000;
+    let pl2_target_uw = u64::from(target_pl2_w) * 1_000_000;
+    let mut recovered_any = false;
+
+    for root in rapl_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        if std::fs::read_to_string(root.join("enabled")).is_ok_and(|raw| raw.trim() == "0") {
+            continue;
+        }
+
+        let pl1_path = root.join("constraint_0_power_limit_uw");
+        let pl2_path = root.join("constraint_1_power_limit_uw");
+        let pl1_uw = std::fs::read_to_string(&pl1_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let pl2_uw = std::fs::read_to_string(&pl2_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+
+        let pl1_collapsed = pl1_uw.is_some_and(|uw| uw < RAPL_COLLAPSE_THRESHOLD_UW);
+        let pl2_collapsed = pl2_uw.is_some_and(|uw| uw < RAPL_COLLAPSE_THRESHOLD_UW);
+        if !pl1_collapsed && !pl2_collapsed {
+            continue;
+        }
+
+        warn!(
+            "Detected collapsed RAPL power limit under {} (PL1={:?}uW, PL2={:?}uW); restoring PL1={}W / PL2={}W",
+            root.display(),
+            pl1_uw,
+            pl2_uw,
+            target_pl1_w,
+            target_pl2_w
+        );
+
+        let mut wrote = false;
+        if pl1_collapsed {
+            wrote |= std::fs::write(&pl1_path, pl1_target_uw.to_string()).is_ok();
+        }
+        if pl2_collapsed {
+            wrote |= std::fs::write(&pl2_path, pl2_target_uw.to_string()).is_ok();
+        }
+        if wrote {
+            recovered_any = true;
+        }
+    }
+
+    recovered_any
+}
+
 // ── Service state ─────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
@@ -380,6 +442,7 @@ impl PowerService {
                 {
                     let p = normalized.clone();
                     let sync_epp = !Self::has_custom_power_manager();
+                    let svc_recover = self.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
                         Self::sync_gpu_power(&p).await;
@@ -388,6 +451,7 @@ impl PowerService {
                             let _ = tokio::task::spawn_blocking(move || Self::sync_cpu_epp(&p_epp))
                                 .await;
                         }
+                        let _ = svc_recover.recover_collapsed_rapl_if_needed().await;
                     });
                 }
                 info!("Power profile set to '{}'", normalized);
@@ -540,6 +604,8 @@ impl PowerService {
         let cfg = self.config.lock().await.clone();
         if cfg.pl_enabled {
             Self::apply_rapl_limits(cfg.pl1_w, cfg.pl2_w).await;
+        } else {
+            let _ = self.recover_collapsed_rapl_if_needed().await;
         }
     }
 
@@ -1327,8 +1393,8 @@ impl PowerService {
                 )
                 .await
                 {
-                    if let Ok(uw) = val.parse::<u32>() {
-                        let current_w = uw / 1_000_000;
+                    if let Ok(uw) = val.parse::<u64>() {
+                        let current_w = (uw / 1_000_000).min(u64::from(u32::MAX)) as u32;
                         if current_w < baseline.pl1_w.saturating_sub(10) {
                             info!(
                                 "AC reconnect: RAPL PL1 clamped at {}W (baseline {}W); restoring baseline limits",
@@ -1340,6 +1406,59 @@ impl PowerService {
                 }
             }
         }
+        let _ = self.recover_collapsed_rapl_if_needed().await;
+    }
+
+    pub(crate) fn resolve_rapl_recovery_targets(&self, cfg: &PowerConfig) -> (u32, u32) {
+        if cfg.pl_enabled
+            && (5..=250).contains(&cfg.pl1_w)
+            && (cfg.pl1_w..=250).contains(&cfg.pl2_w)
+        {
+            return (cfg.pl1_w, cfg.pl2_w);
+        }
+        if let Some((baseline, _)) = self
+            .rapl_baseline
+            .as_ref()
+            .filter(|(b, _)| (5..=250).contains(&b.pl1_w) && (b.pl1_w..=250).contains(&b.pl2_w))
+        {
+            return (baseline.pl1_w, baseline.pl2_w);
+        }
+        let bounds = self.resolve_power_bounds(None);
+        let (hw_max_pl1, hw_max_pl2) = crate::tuning_limits::read_rapl_hw_max_w();
+        let pl1 = hw_max_pl1
+            .filter(|w| (15..=250).contains(w))
+            .unwrap_or(45)
+            .clamp(bounds.pl1_min_w, bounds.pl1_max_w);
+        let pl2 = hw_max_pl2
+            .filter(|w| (pl1..=250).contains(w))
+            .unwrap_or_else(|| pl1.saturating_add(20).max(65))
+            .clamp(bounds.pl2_min_w.max(pl1), bounds.pl2_max_w);
+        (pl1, pl2)
+    }
+
+    /// Recover from firmware-induced 0 W (`< 5 W`) RAPL PL1/PL2 collapses on Intel
+    /// platforms across both MSR and MMIO powercap domains (#435).
+    pub async fn recover_collapsed_rapl_if_needed(&self) -> bool {
+        if self.sysfs_paths.acpi_platform_profile
+            != Path::new("/sys/firmware/acpi/platform_profile")
+        {
+            return false;
+        }
+        let specs = crate::sysmon::get_hardware_specs();
+        if specs.cpu_spec.to_uppercase().contains("AMD") {
+            return false;
+        }
+        let cfg = self.config.lock().await.clone();
+        let (target_pl1, target_pl2) = self.resolve_rapl_recovery_targets(&cfg);
+        tokio::task::spawn_blocking(move || {
+            let roots = [
+                Path::new("/sys/class/powercap/intel-rapl/intel-rapl:0"),
+                Path::new("/sys/class/powercap/intel-rapl-mmio/intel-rapl-mmio:0"),
+            ];
+            recover_collapsed_rapl_in(&roots, target_pl1, target_pl2)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     // ── Intel RAPL power limits ────────────────────────────────────────────────
@@ -1430,8 +1549,8 @@ impl PowerService {
         )
         .await
         {
-            if let Ok(uw) = val.parse::<u32>() {
-                real_pl1 = uw / 1_000_000;
+            if let Ok(uw) = val.parse::<u64>() {
+                real_pl1 = (uw / 1_000_000).min(u64::from(u32::MAX)) as u32;
             }
         }
         if let Some(val) = sysfs_read_async(
@@ -1439,8 +1558,8 @@ impl PowerService {
         )
         .await
         {
-            if let Ok(uw) = val.parse::<u32>() {
-                real_pl2 = uw / 1_000_000;
+            if let Ok(uw) = val.parse::<u64>() {
+                real_pl2 = (uw / 1_000_000).min(u64::from(u32::MAX)) as u32;
             }
         }
 
@@ -2109,6 +2228,106 @@ pub(crate) mod tests {
         let class_val = std::fs::read_to_string(hp_class_dir.join("profile")).unwrap();
         assert_eq!(class_val.trim(), "performance");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recover_collapsed_rapl_restores_zero_limits_on_msr_and_mmio_only() {
+        let dir = std::env::temp_dir().join(format!("omen-rapl-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let msr_dir = dir.join("intel-rapl:0");
+        let mmio_dir = dir.join("intel-rapl-mmio:0");
+        let disabled_dir = dir.join("disabled:0");
+        std::fs::create_dir_all(&msr_dir).unwrap();
+        std::fs::create_dir_all(&mmio_dir).unwrap();
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+
+        std::fs::write(msr_dir.join("enabled"), "1\n").unwrap();
+        std::fs::write(msr_dir.join("constraint_0_power_limit_uw"), "0\n").unwrap();
+        std::fs::write(msr_dir.join("constraint_1_power_limit_uw"), "0\n").unwrap();
+
+        std::fs::write(mmio_dir.join("enabled"), "1\n").unwrap();
+        std::fs::write(mmio_dir.join("constraint_0_power_limit_uw"), "0\n").unwrap();
+        std::fs::write(mmio_dir.join("constraint_1_power_limit_uw"), "115000000\n").unwrap();
+
+        std::fs::write(disabled_dir.join("enabled"), "0\n").unwrap();
+        std::fs::write(disabled_dir.join("constraint_0_power_limit_uw"), "0\n").unwrap();
+        std::fs::write(disabled_dir.join("constraint_1_power_limit_uw"), "0\n").unwrap();
+
+        let roots = [
+            msr_dir.as_path(),
+            mmio_dir.as_path(),
+            disabled_dir.as_path(),
+        ];
+        assert!(recover_collapsed_rapl_in(&roots, 55, 95));
+
+        assert_eq!(
+            std::fs::read_to_string(msr_dir.join("constraint_0_power_limit_uw")).unwrap(),
+            "55000000"
+        );
+        assert_eq!(
+            std::fs::read_to_string(msr_dir.join("constraint_1_power_limit_uw")).unwrap(),
+            "95000000"
+        );
+        assert_eq!(
+            std::fs::read_to_string(mmio_dir.join("constraint_0_power_limit_uw")).unwrap(),
+            "55000000"
+        );
+        // Healthy PL2 on MMIO domain must stay untouched.
+        assert_eq!(
+            std::fs::read_to_string(mmio_dir.join("constraint_1_power_limit_uw"))
+                .unwrap()
+                .trim(),
+            "115000000"
+        );
+        // Disabled domain must not be modified.
+        assert_eq!(
+            std::fs::read_to_string(disabled_dir.join("constraint_0_power_limit_uw"))
+                .unwrap()
+                .trim(),
+            "0"
+        );
+
+        // Second pass finds everything healthy (>= 5 W) and makes no writes.
+        assert!(!recover_collapsed_rapl_in(&roots, 55, 95));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_rapl_recovery_targets_respects_priority() {
+        let dir = std::env::temp_dir().join(format!("omen-rapl-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = mock_paths(&dir);
+        let io = MockSysfsIo::default();
+        io.set_file(&paths.acpi_platform_profile, "balanced");
+
+        let cfg_path = dir.join("power.json");
+        let mut svc = PowerService::new_with_paths(cfg_path, paths, Arc::new(io), false)
+            .await
+            .unwrap();
+
+        let mut cfg = PowerConfig {
+            pl_enabled: true,
+            pl1_w: 60,
+            pl2_w: 100,
+            ..PowerConfig::default()
+        };
+        assert_eq!(svc.resolve_rapl_recovery_targets(&cfg), (60, 100));
+
+        cfg.pl_enabled = false;
+        svc.rapl_baseline = Some((
+            crate::rapl_baseline::Baseline {
+                pl1_w: 75,
+                pl2_w: 115,
+                provenance: crate::rapl_baseline::Provenance::FirstObserved,
+            },
+            true,
+        ));
+        assert_eq!(svc.resolve_rapl_recovery_targets(&cfg), (75, 115));
+
+        svc.rapl_baseline = None;
+        let (fallback_pl1, fallback_pl2) = svc.resolve_rapl_recovery_targets(&cfg);
+        assert!(fallback_pl1 >= 15 && fallback_pl2 >= fallback_pl1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

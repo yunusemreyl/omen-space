@@ -370,7 +370,7 @@ mod tests {
         let json = boards_json();
         for id in [
             "8A3D", "8A50", "8BBE", "8BD5", "8C99", "8C9C", "8C9A", "8BB2", "8BC8", "8B3B", "8C78",
-            "8786", "8A4C", "8D40", "8EDD", "8EEF",
+            "8786", "8A4C", "8D40", "8EDD", "8EEF", "8F21",
         ] {
             assert!(
                 get_board(&json, id).is_some(),
@@ -567,5 +567,38 @@ mod tests {
         assert_eq!(cap.product_id, "88F7");
         assert!(cap.supports_undervolt);
         assert!(cap.has_mux_switch);
+    }
+
+    #[test]
+    fn board_8f21_capabilities() {
+        let json = boards_json();
+        let board = get_board(&json, "8F21")
+            .expect("Board 8F21 (HyperX OMEN 16-ap1xxx) must be in boards.json (#430)");
+        assert!(
+            is_verified(&json, "8F21"),
+            "Board 8F21 must appear in verified_boards (#430)"
+        );
+        assert_eq!(board["model_year"].as_u64(), Some(2026));
+        assert_eq!(board["family"].as_str(), Some("OMEN16"));
+        assert_eq!(board["fan_zone_count"].as_u64(), Some(2));
+        assert_eq!(board["supports_fan_control_wmi"].as_bool(), Some(true));
+        assert_eq!(board["supports_performance_modes"].as_bool(), Some(true));
+        assert_eq!(board["has_mux_switch"].as_bool(), Some(true));
+        assert_eq!(board["supports_gpu_power_boost"].as_bool(), Some(true));
+        assert_eq!(board["has_four_zone_rgb"].as_bool(), Some(true));
+        assert_eq!(board["pl1_min_w"].as_u64(), Some(25));
+        assert_eq!(board["pl1_max_w"].as_u64(), Some(140));
+        assert_eq!(board["pl2_min_w"].as_u64(), Some(45));
+        assert_eq!(board["pl2_max_w"].as_u64(), Some(175));
+
+        let cap = crate::capabilities::detect(
+            "8F21",
+            "HyperX OMEN Gaming Laptop 16-ap1xxx",
+            "AMD Ryzen 9 8940HX with Radeon Graphics",
+        );
+        assert_eq!(cap.product_id, "8F21");
+        assert!(cap.has_mux_switch);
+        assert!(cap.has_four_zone_rgb);
+        assert!(cap.supports_gpu_power_boost);
     }
 }

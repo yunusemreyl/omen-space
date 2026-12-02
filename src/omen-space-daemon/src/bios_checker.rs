@@ -74,7 +74,7 @@ fn fetch_hp_bios_catalog(board_id: &str, installed: &str) -> (String, String) {
     catalog.insert("8C77", ("F.18", "https://support.hp.com/us-en/drivers"));
     catalog.insert("8A18", ("F.24", "https://support.hp.com/us-en/drivers"));
     catalog.insert("8BCD", ("F.16", "https://support.hp.com/us-en/drivers"));
-    catalog.insert("8D40", ("F.12", "https://support.hp.com/us-en/drivers"));
+    catalog.insert("8D40", ("F.14", "https://support.hp.com/us-en/drivers"));
     catalog.insert("8E41", ("F.10", "https://support.hp.com/us-en/drivers"));
 
     if let Some(&(latest, url)) = catalog.get(board_id) {

@@ -16,6 +16,7 @@
 #include <linux/acpi.h>
 #include <linux/cleanup.h>
 #include <linux/compiler_attributes.h>
+#include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/fixp-arith.h>
 #include <linux/hwmon.h>
@@ -37,6 +38,26 @@
 #include <linux/types.h>
 #include <linux/version.h>
 #include <linux/workqueue.h>
+
+#ifdef CONFIG_X86
+#include <asm/msr.h>
+#include <asm/processor.h>
+#ifndef MSR_PKG_POWER_LIMIT
+#define MSR_PKG_POWER_LIMIT 0x00000610
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+#define hp_wmi_rdmsrq_safe(msr, p)	rdmsrq_safe((msr), (p))
+#define hp_wmi_wrmsrq_safe(msr, val)	wrmsrq_safe((msr), (val))
+#else
+#define hp_wmi_rdmsrq_safe(msr, p)	rdmsrl_safe((msr), (p))
+#define hp_wmi_wrmsrq_safe(msr, val)	wrmsrl_safe((msr), (val))
+#endif
+#define HP_RAPL_PL_MASK		GENMASK_ULL(14, 0)
+#define HP_RAPL_PL1_EN		BIT_ULL(15)
+#define HP_RAPL_PL2_SHIFT	32
+#define HP_RAPL_PL2_EN		BIT_ULL(47)
+#define HP_RAPL_LOCK_BIT	BIT_ULL(63)
+#endif
 
 MODULE_AUTHOR("Matthew Garrett <mjg59@srcf.ucam.org>");
 MODULE_DESCRIPTION("HP laptop WMI driver");
@@ -491,6 +512,11 @@ static const struct dmi_system_id victus_s_thermal_profile_boards[] __initconst 
 		.driver_data = (void *)&omen_v1_unknown_ec_thermal_params,
 	},
 	{
+		/* 8F21: HyperX OMEN Gaming Laptop 16-ap1xxx (#430) */
+		.matches    = {DMI_MATCH(DMI_BOARD_NAME, "8F21")},
+		.driver_data = (void *)&omen_v1_unknown_ec_thermal_params,
+	},
+	{
 		/*
 		 * 8C2F: Victus by HP Gaming Laptop 15-fb2xxx (AMD Ryzen + RTX 4050).
 		 * BIOS F.10 reports ThermalPolicyVersion = V0 (GM28 byte[3] == 0x00)
@@ -714,6 +740,11 @@ static unsigned int max_fan_rpm = 0;
 module_param(max_fan_rpm, uint, 0444);
 MODULE_PARM_DESC(max_fan_rpm,
 		 "Override fallback max fan speed when firmware fan table is bogus (0=auto, 3000-7500 RPM or 30-75 x100 RPM)");
+
+static bool disable_pl_default_actualization;
+module_param(disable_pl_default_actualization, bool, 0644);
+MODULE_PARM_DESC(disable_pl_default_actualization,
+		 "Skip WMI 0x29 default PL1/PL2 actualization (default: false; auto-latched on 0W RAPL collapse)");
 
 static struct rfkill *wifi_rfkill;
 static struct rfkill *bluetooth_rfkill;
@@ -2842,17 +2873,103 @@ static int victus_s_set_cpu_pl1_pl2(u8 pl1, u8 pl2)
 }
 
 /*
- * On 8D2F and OMEN HyperX 8EDD/8EEC/8EEF firmware, WMI 0x29 with
- * HP_POWER_LIMIT_DEFAULT (0x00) is interpreted literally as 0W rather than
- * "restore defaults", locking CPU PL1/PL2 to 0 and clamping clocks to 400 MHz
- * (#415).
+ * On 8D2F, OMEN Slim 8D40 / 8D3F, and OMEN HyperX 8EDD/8EEC/8EDF/8EEF/8F21
+ * firmware, WMI 0x29 with HP_POWER_LIMIT_DEFAULT (0x00) is interpreted literally
+ * as 0W rather than "restore defaults", locking CPU PL1/PL2 to 0 and clamping
+ * clocks to 400 MHz (#415, #435).
  */
+static int pl_default_probe_count;
+
 static bool hp_wmi_skip_pl_default_actualization(void)
 {
-	return dmi_match(DMI_BOARD_NAME, "8D2F") ||
+	return READ_ONCE(disable_pl_default_actualization) ||
+	       dmi_match(DMI_BOARD_NAME, "8D2F") ||
+	       dmi_match(DMI_BOARD_NAME, "8D3F") ||
+	       dmi_match(DMI_BOARD_NAME, "8D40") ||
 	       dmi_match(DMI_BOARD_NAME, "8EDD") ||
 	       dmi_match(DMI_BOARD_NAME, "8EEC") ||
-	       dmi_match(DMI_BOARD_NAME, "8EEF");
+	       dmi_match(DMI_BOARD_NAME, "8EDF") ||
+	       dmi_match(DMI_BOARD_NAME, "8EEF") ||
+	       dmi_match(DMI_BOARD_NAME, "8F21");
+}
+
+/*
+ * Send WMI 0x29 (HP_POWER_LIMIT_DEFAULT) safely while holding
+ * active_platform_profile_lock. On Intel systems, verify MSR_PKG_POWER_LIMIT
+ * afterwards so any unreported board that collapses PL1/PL2 to 0W automatically
+ * latches disable_pl_default_actualization and restores its prior limits (#435).
+ */
+static int victus_s_actualize_default_pl(void)
+{
+#ifdef CONFIG_X86
+	u64 pre_msr = 0, pre_pl1 = 0, pre_pl2 = 0;
+	bool check_msr = false;
+	int max_attempts, attempt;
+#endif
+	int ret;
+
+	if (hp_wmi_skip_pl_default_actualization())
+		return 0;
+
+#ifdef CONFIG_X86
+	if (boot_cpu_data.x86_vendor == X86_VENDOR_INTEL &&
+	    hp_wmi_rdmsrq_safe(MSR_PKG_POWER_LIMIT, &pre_msr) == 0) {
+		pre_pl1 = pre_msr & HP_RAPL_PL_MASK;
+		pre_pl2 = (pre_msr >> HP_RAPL_PL2_SHIFT) & HP_RAPL_PL_MASK;
+		check_msr = (pre_pl1 > 0 || pre_pl2 > 0);
+	}
+#endif
+
+	ret = victus_s_set_cpu_pl1_pl2(HP_POWER_LIMIT_DEFAULT,
+				       HP_POWER_LIMIT_DEFAULT);
+	if (ret < 0)
+		return ret;
+
+#ifdef CONFIG_X86
+	if (check_msr) {
+		max_attempts = (pl_default_probe_count < 3) ? 2 : 1;
+		for (attempt = 0; attempt < max_attempts; attempt++) {
+			u64 post_msr = 0, post_pl1, post_pl2;
+			bool collapsed;
+
+			if (attempt > 0)
+				msleep(20);
+
+			if (hp_wmi_rdmsrq_safe(MSR_PKG_POWER_LIMIT, &post_msr) != 0)
+				break;
+
+			post_pl1 = post_msr & HP_RAPL_PL_MASK;
+			post_pl2 = (post_msr >> HP_RAPL_PL2_SHIFT) & HP_RAPL_PL_MASK;
+
+			collapsed = (pre_pl1 > 0 && post_pl1 == 0 &&
+				     (post_msr & HP_RAPL_PL1_EN)) ||
+				    (pre_pl2 > 0 && post_pl2 == 0 &&
+				     (post_msr & HP_RAPL_PL2_EN)) ||
+				    (pre_pl1 > 0 && pre_pl2 > 0 &&
+				     post_pl1 == 0 && post_pl2 == 0);
+
+			if (collapsed) {
+				const char *board = dmi_get_system_info(DMI_BOARD_NAME);
+
+				WRITE_ONCE(disable_pl_default_actualization, true);
+				pr_warn("Board %s collapsed CPU RAPL power limits to 0W after WMI 0x29 default reset (0x%016llx -> 0x%016llx); disabling further PL default actualization%s\n",
+					board ? board : "unknown",
+					(unsigned long long)pre_msr,
+					(unsigned long long)post_msr,
+					(post_msr & HP_RAPL_LOCK_BIT)
+						? " (MSR locked)"
+						: ", restoring prior MSR limits");
+				if (!(post_msr & HP_RAPL_LOCK_BIT))
+					hp_wmi_wrmsrq_safe(MSR_PKG_POWER_LIMIT, pre_msr);
+				return 0;
+			}
+		}
+		if (pl_default_probe_count < 3)
+			pl_default_probe_count++;
+	}
+#endif
+
+	return 0;
 }
 
 static int platform_profile_victus_s_get_ec(
@@ -2964,21 +3081,6 @@ static int platform_profile_victus_s_set_ec(
 	if (err < 0)
 		pr_debug("Best-effort GPU thermal profile update skipped (%d)\n", err);
 
-	/*
-	 * After a battery Eco cycle, Victus-S / modern OMEN EC firmware can keep
-	 * battery PL1/PL2 clamps latched until 0x29 (HP_POWER_LIMIT_DEFAULT) is
-	 * explicitly re-sent on AC power (#398).
-	 */
-	if ((profile == PLATFORM_PROFILE_PERFORMANCE ||
-	     profile == PLATFORM_PROFILE_BALANCED) &&
-	    power_supply_is_system_supplied() > 0 &&
-	    !hp_wmi_skip_pl_default_actualization()) {
-		err = victus_s_set_cpu_pl1_pl2(HP_POWER_LIMIT_DEFAULT,
-					       HP_POWER_LIMIT_DEFAULT);
-		if (err < 0)
-			pr_debug("Best-effort PL1/PL2 reset skipped (%d)\n", err);
-	}
-
 	return 0;
 }
 
@@ -2995,6 +3097,21 @@ static int platform_profile_victus_s_set(PLATFORM_PROFILE_DEV_ARG,
 
 	active_platform_profile = profile;
 	platform_profile_written = true;
+
+	/*
+	 * After a battery Eco cycle, Victus-S / modern OMEN EC firmware can keep
+	 * battery PL1/PL2 clamps latched until 0x29 (HP_POWER_LIMIT_DEFAULT) is
+	 * explicitly re-sent on AC power (#398). Run only on explicit profile
+	 * writes on AC — never during boot init or periodic 90s keep-alive (#435).
+	 */
+	if ((profile == PLATFORM_PROFILE_PERFORMANCE ||
+	     profile == PLATFORM_PROFILE_BALANCED) &&
+	    power_supply_is_system_supplied() > 0) {
+		err = victus_s_actualize_default_pl();
+		if (err < 0)
+			pr_debug("Best-effort PL1/PL2 reset skipped (%d)\n", err);
+	}
+
 	return 0;
 }
 
@@ -3117,8 +3234,7 @@ static int victus_s_powersource_event(struct notifier_block *nb,
 	    (actual_profile == PLATFORM_PROFILE_PERFORMANCE ||
 	     actual_profile == PLATFORM_PROFILE_BALANCED)) {
 		pr_debug("Triggering CPU PL1/PL2 actualization\n");
-		err = victus_s_set_cpu_pl1_pl2(HP_POWER_LIMIT_DEFAULT,
-					       HP_POWER_LIMIT_DEFAULT);
+		err = victus_s_actualize_default_pl();
 		if (err)
 			pr_warn("Failed to actualize power limits: %d\n", err);
 
@@ -4253,6 +4369,10 @@ static const struct dmi_system_id broken_omen_hpc_guid_boards[] __initconst = {
 	{
 		/* 8C2F: Victus by HP Gaming Laptop 15-fb2xxx (WMBA/WMBX is BIOS Setup, not HWMC) */
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8C2F") },
+	},
+	{
+		/* 8F21: HyperX OMEN Gaming Laptop 16-ap1xxx (#430) */
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8F21") },
 	},
 	{}
 };
