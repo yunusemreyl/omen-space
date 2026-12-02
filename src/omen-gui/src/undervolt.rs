@@ -37,6 +37,37 @@ fn is_cpu_locked(cpu: &str) -> bool {
     name_part.contains("ULTRA")
 }
 
+fn format_power_sub(
+    key: &'static str,
+    min_w: f64,
+    max_w: f64,
+    observed_w: Option<f64>,
+) -> String {
+    let base = i18n::t(key)
+        .replace("{min}", &(min_w.round() as i32).to_string())
+        .replace("{max}", &(max_w.round() as i32).to_string());
+    match observed_w {
+        Some(obs) => {
+            let obs_txt = i18n::t("pl_observed_suffix")
+                .replace("{}", &(obs.round() as i32).to_string());
+            format!("{} ({})", base, obs_txt)
+        }
+        None => base,
+    }
+}
+
+fn format_core_offset_label(val: i32, is_amd: bool) -> String {
+    if is_amd {
+        if val > 0 {
+            format!("+{} CO", val)
+        } else {
+            format!("{} CO", val)
+        }
+    } else {
+        format!("{} mV", val)
+    }
+}
+
 fn save_battery_settings(enabled: bool, stop: f64, start: f64, off_hold: bool) {
     if let Ok(home) = std::env::var("HOME") {
         let dir = format!("{}/.config/omenspace", home);
@@ -427,6 +458,7 @@ pub fn build_page() -> gtk::Box {
 
     // 1. Core Voltage Offset — initialize then load from daemon
     let core_val = Rc::new(RefCell::new(0i32));
+    let is_amd_state = Rc::new(std::cell::Cell::new(false));
     let core_row = adw::ActionRow::builder()
         .title(i18n::t("core_offset_title"))
         .subtitle(i18n::t("core_offset_sub"))
@@ -444,10 +476,11 @@ pub fn build_page() -> gtk::Box {
         .build();
     let core_lbl_clone = core_lbl.clone();
     let core_val_clone = core_val.clone();
+    let is_amd_for_core = is_amd_state.clone();
     core_scale.connect_value_changed(move |s| {
-        let val = s.value() as i32;
+        let val = s.value().round() as i32;
         *core_val_clone.borrow_mut() = val;
-        core_lbl_clone.set_label(&format!("{} mV", val));
+        core_lbl_clone.set_label(&format_core_offset_label(val, is_amd_for_core.get()));
     });
     core_row.add_suffix(&core_scale);
     core_row.add_suffix(&core_lbl);
@@ -471,7 +504,7 @@ pub fn build_page() -> gtk::Box {
         .build();
     let cache_lbl_clone = cache_lbl.clone();
     cache_scale.connect_value_changed(move |s| {
-        let val = s.value() as i32;
+        let val = s.value().round() as i32;
         cache_lbl_clone.set_label(&format!("{} mV", val));
     });
     cache_row.add_suffix(&cache_scale);
@@ -486,12 +519,14 @@ pub fn build_page() -> gtk::Box {
         .description(i18n::t("power_limits_desc"))
         .build();
 
+    let syncing_pl = Rc::new(std::cell::Cell::new(false));
+
     // PL1 (Sürekli Güç Limiti)
     let pl1_row = adw::ActionRow::builder()
         .title(i18n::t("pl1_label"))
-        .subtitle(i18n::t("pl1_sub"))
+        .subtitle(format_power_sub("pl1_sub", 15.0, 95.0, None))
         .build();
-    let pl1_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 25.0, 220.0, 1.0);
+    let pl1_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 15.0, 95.0, 1.0);
     pl1_scale.set_value(45.0);
     pl1_scale.set_hexpand(true);
     pl1_scale.set_size_request(200, -1);
@@ -502,11 +537,6 @@ pub fn build_page() -> gtk::Box {
         .valign(gtk::Align::Center)
         .margin_start(8)
         .build();
-    let pl1_lbl_clone = pl1_lbl.clone();
-    pl1_scale.connect_value_changed(move |s| {
-        let val = s.value() as i32;
-        pl1_lbl_clone.set_label(&format!("{} W", val));
-    });
     pl1_row.add_suffix(&pl1_scale);
     pl1_row.add_suffix(&pl1_lbl);
     pwr_group.add(&pl1_row);
@@ -514,9 +544,9 @@ pub fn build_page() -> gtk::Box {
     // PL2 (Kısa Süreli Turbo Güç Limiti)
     let pl2_row = adw::ActionRow::builder()
         .title(i18n::t("pl2_label"))
-        .subtitle(i18n::t("pl2_sub"))
+        .subtitle(format_power_sub("pl2_sub", 25.0, 130.0, None))
         .build();
-    let pl2_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 45.0, 260.0, 1.0);
+    let pl2_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 25.0, 130.0, 1.0);
     pl2_scale.set_value(95.0);
     pl2_scale.set_hexpand(true);
     pl2_scale.set_size_request(200, -1);
@@ -527,14 +557,44 @@ pub fn build_page() -> gtk::Box {
         .valign(gtk::Align::Center)
         .margin_start(8)
         .build();
-    let pl2_lbl_clone = pl2_lbl.clone();
-    pl2_scale.connect_value_changed(move |s| {
-        let val = s.value() as i32;
-        pl2_lbl_clone.set_label(&format!("{} W", val));
-    });
     pl2_row.add_suffix(&pl2_scale);
     pl2_row.add_suffix(&pl2_lbl);
     pwr_group.add(&pl2_row);
+
+    {
+        let pl1_lbl_clone = pl1_lbl.clone();
+        let pl2_s_for_pl1 = pl2_scale.clone();
+        let syncing_pl_1 = syncing_pl.clone();
+        pl1_scale.connect_value_changed(move |s| {
+            let val = s.value().round() as i32;
+            pl1_lbl_clone.set_label(&format!("{} W", val));
+            if syncing_pl_1.get() {
+                return;
+            }
+            if pl2_s_for_pl1.value() < val as f64 {
+                syncing_pl_1.set(true);
+                pl2_s_for_pl1.set_value(val as f64);
+                syncing_pl_1.set(false);
+            }
+        });
+    }
+    {
+        let pl2_lbl_clone = pl2_lbl.clone();
+        let pl1_s_for_pl2 = pl1_scale.clone();
+        let syncing_pl_2 = syncing_pl.clone();
+        pl2_scale.connect_value_changed(move |s| {
+            let val = s.value().round() as i32;
+            pl2_lbl_clone.set_label(&format!("{} W", val));
+            if syncing_pl_2.get() {
+                return;
+            }
+            if pl1_s_for_pl2.value() > val as f64 {
+                syncing_pl_2.set(true);
+                pl1_s_for_pl2.set_value(val as f64);
+                syncing_pl_2.set(false);
+            }
+        });
+    }
 
     // TCC Offset (Termal Tetikleme Sıcaklığı)
     let tj_max_state = Rc::new(RefCell::new(100i32));
@@ -563,7 +623,7 @@ pub fn build_page() -> gtk::Box {
     let tj_max_for_scale = tj_max_state.clone();
     let tcc_locked_for_scale = is_tcc_locked.clone();
     tcc_scale.connect_value_changed(move |s| {
-        let val = s.value() as i32;
+        let val = s.value().round() as i32;
         let max_temp = *tj_max_for_scale.borrow() - val;
         if *tcc_locked_for_scale.borrow() {
             tcc_lbl_clone.set_label(&format!(
@@ -637,10 +697,10 @@ pub fn build_page() -> gtk::Box {
     let badge_apply = status_badge.clone();
     apply_btn.connect_clicked(move |_| {
         let core_mv = *core_val_c.borrow();
-        let cache_mv = cache_s_apply.value() as i32;
-        let pl1 = pl1_s_apply.value() as i32;
-        let pl2 = pl2_s_apply.value() as i32;
-        let tcc = tcc_s_apply.value() as i32;
+        let cache_mv = cache_s_apply.value().round() as i32;
+        let pl1 = pl1_s_apply.value().round() as i32;
+        let pl2 = pl2_s_apply.value().round() as i32;
+        let tcc = tcc_s_apply.value().round() as i32;
 
         // Only call SetOffset when voltage controls are supported and changed (#313)
         if !*v_locked_apply.borrow()
@@ -685,9 +745,15 @@ pub fn build_page() -> gtk::Box {
 
     // ── Load current state from daemon (async) ────────────────
     let core_s_load = core_scale.clone();
+    let core_lbl_load = core_lbl.clone();
+    let core_val_load = core_val.clone();
+    let is_amd_load = is_amd_state.clone();
     let cache_s_load = cache_scale.clone();
     let pl1_s_load = pl1_scale.clone();
     let pl2_s_load = pl2_scale.clone();
+    let pl1_lbl_load = pl1_lbl.clone();
+    let pl2_lbl_load = pl2_lbl.clone();
+    let syncing_pl_load = syncing_pl.clone();
     let tcc_s_load = tcc_scale.clone();
     let tcc_lbl_load = tcc_lbl.clone();
     let tcc_row_load = tcc_row.clone();
@@ -700,7 +766,6 @@ pub fn build_page() -> gtk::Box {
 
     let cache_row_clone = cache_row.clone();
     let core_row_clone = core_row.clone();
-    let core_scale_range = core_scale.clone();
 
     let warn_title_clone = warn_title.clone();
     let warn_desc_clone = warn_desc.clone();
@@ -721,20 +786,7 @@ pub fn build_page() -> gtk::Box {
         if let Ok(hw_json) = crate::daemon_client::get_hardware_specs_async().await {
             if let Ok(hw) = serde_json::from_str::<crate::daemon_client::HardwareSpecs>(&hw_json) {
                 cpu_spec_str = hw.cpu_spec.clone();
-                let cpu_upper = hw.cpu_spec.to_uppercase();
-                is_amd = cpu_upper.contains("AMD");
-                // High-TDP HX / i9 / Core Ultra 7/9 / Ryzen 9 CPUs default to higher PL1/PL2 (#302)
-                if cpu_upper.contains("HX")
-                    || cpu_upper.contains("I9")
-                    || cpu_upper.contains("ULTRA 9")
-                    || cpu_upper.contains("ULTRA 7")
-                    || cpu_upper.contains("RYZEN 9")
-                {
-                    *def_pl1_load.borrow_mut() = 80.0;
-                    *def_pl2_load.borrow_mut() = 140.0;
-                    pl1_s_load.set_value(80.0);
-                    pl2_s_load.set_value(140.0);
-                }
+                is_amd = hw.cpu_spec.to_uppercase().contains("AMD");
                 if is_cpu_locked(&hw.cpu_spec) {
                     locked = true;
                 }
@@ -746,10 +798,64 @@ pub fn build_page() -> gtk::Box {
                 if let Some(amd_flag) = state.get("is_amd").and_then(|v| v.as_bool()) {
                     is_amd = amd_flag;
                 }
+                is_amd_load.set(is_amd);
                 if let Some(v_locked) = state.get("voltage_locked").and_then(|v| v.as_bool()) {
                     locked = locked || v_locked;
                 }
                 *v_locked_load.borrow_mut() = locked;
+
+                if let Some(tj) = state.get("tj_max").and_then(|v| v.as_i64()) {
+                    *tj_max_load.borrow_mut() = tj as i32;
+                }
+                let tj = *tj_max_load.borrow();
+
+                let co_supported = state
+                    .get("co_supported")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let core_min = state
+                    .get("core_min")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(if is_amd { -30.0 } else { -150.0 });
+                let core_max = state
+                    .get("core_max")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(if is_amd { 30.0 } else { 0.0 });
+                let core_step = state
+                    .get("core_step")
+                    .and_then(|v| v.as_f64())
+                    .filter(|&s| s >= 1.0)
+                    .unwrap_or(if is_amd { 1.0 } else { 5.0 });
+                let cache_min = state
+                    .get("cache_min")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(-150.0);
+                let cache_max = state.get("cache_max").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let cache_step = state
+                    .get("cache_step")
+                    .and_then(|v| v.as_f64())
+                    .filter(|&s| s >= 1.0)
+                    .unwrap_or(5.0);
+                let tcc_min = state.get("tcc_min").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let tcc_max = state
+                    .get("tcc_max")
+                    .and_then(|v| v.as_f64())
+                    .filter(|&m| m >= tcc_min)
+                    .unwrap_or(15.0);
+
+                if core_max > core_min {
+                    core_s_load.set_range(core_min, core_max);
+                    core_s_load.set_increments(core_step, core_step * 5.0);
+                } else {
+                    core_s_load.set_sensitive(false);
+                }
+                if cache_max > cache_min {
+                    cache_s_load.set_range(cache_min, cache_max);
+                    cache_s_load.set_increments(cache_step, cache_step * 5.0);
+                }
+                if tcc_max > tcc_min {
+                    tcc_s_load.set_range(tcc_min, tcc_max);
+                }
 
                 if locked && !is_amd {
                     warn_title_clone.set_label(i18n::t("uv_unsupported_title"));
@@ -770,33 +876,54 @@ pub fn build_page() -> gtk::Box {
                         badge_load.set_label("RyzenAdj OK");
                         badge_load.set_css_classes(&["badge-ok"]);
                     }
-                    core_scale_range.set_range(-30.0, 30.0);
                     cache_row_clone.set_visible(false);
                     core_row_clone.set_title("Curve Optimizer (All Core)");
-                    core_row_clone.set_subtitle("Negative values = Undervolt. Range: -30 to +30.");
+                    if co_supported {
+                        core_row_clone.set_subtitle(&format!(
+                            "Negative values = Undervolt. Range: {} to +{} CO.",
+                            core_min as i32, core_max as i32
+                        ));
+                    } else {
+                        core_s_load.set_sensitive(false);
+                        core_row_clone.set_subtitle(
+                            "Curve Optimizer is not supported on this AMD Ryzen generation.",
+                        );
+                    }
                 } else {
                     badge_load.set_label("MSR OK");
                     badge_load.set_css_classes(&["badge-ok"]);
+                    core_row_clone.set_subtitle(&format!(
+                        "{} ({} mV – {} mV)",
+                        i18n::t("core_offset_sub"),
+                        core_min as i32,
+                        core_max as i32
+                    ));
+                    cache_row_clone.set_subtitle(&format!(
+                        "{} ({} mV – {} mV)",
+                        i18n::t("cache_offset_sub"),
+                        cache_min as i32,
+                        cache_max as i32
+                    ));
                 }
 
-                if let Some(tj) = state.get("tj_max").and_then(|v| v.as_i64()) {
-                    *tj_max_load.borrow_mut() = tj as i32;
-                }
                 let tcc_locked = state
                     .get("tcc_locked")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 *tcc_locked_load.borrow_mut() = tcc_locked;
 
-                if let Some(core) = state
+                let core = state
                     .get("offsets")
                     .and_then(|v| v.get("core"))
                     .and_then(|v| v.as_f64())
                     .or_else(|| state.get("core").and_then(|v| v.as_f64()))
-                {
-                    core_s_load.set_value(core);
-                    *loaded_core_load.borrow_mut() = core as i32;
-                }
+                    .unwrap_or(0.0);
+                let clamped_core = core.clamp(core_min, core_max);
+                core_s_load.set_value(clamped_core);
+                let core_i = clamped_core.round() as i32;
+                *loaded_core_load.borrow_mut() = core_i;
+                *core_val_load.borrow_mut() = core_i;
+                core_lbl_load.set_label(&format_core_offset_label(core_i, is_amd));
 
                 if let Some(cache) = state
                     .get("offsets")
@@ -804,46 +931,54 @@ pub fn build_page() -> gtk::Box {
                     .and_then(|v| v.as_f64())
                     .or_else(|| state.get("cache").and_then(|v| v.as_f64()))
                 {
-                    cache_s_load.set_value(cache);
-                    *loaded_cache_load.borrow_mut() = cache as i32;
+                    let clamped_cache = cache.clamp(cache_min, cache_max);
+                    cache_s_load.set_value(clamped_cache);
+                    *loaded_cache_load.borrow_mut() = clamped_cache.round() as i32;
                 }
 
                 let effective_tcc = state
                     .get("hw_tcc_offset")
                     .and_then(|v| v.as_f64())
                     .or_else(|| state.get("tcc_offset").and_then(|v| v.as_f64()))
-                    .unwrap_or(0.0);
+                    .unwrap_or(0.0)
+                    .clamp(tcc_min, tcc_max);
                 let saved_tcc = state.get("saved_tcc_offset").and_then(|v| v.as_i64());
 
                 tcc_s_load.set_value(effective_tcc);
-                *loaded_tcc_load.borrow_mut() = effective_tcc as i32;
+                *loaded_tcc_load.borrow_mut() = effective_tcc.round() as i32;
 
-                let tj = *tj_max_load.borrow();
-                let target_temp = tj - (effective_tcc as i32);
+                let target_temp = tj - (effective_tcc.round() as i32);
                 if tcc_locked {
                     tcc_s_load.set_sensitive(false);
                     tcc_lbl_load.set_label(&format!(
                         "{}°C ({}: {}°C · Locked)",
                         target_temp,
                         i18n::t("tcc_offset_str"),
-                        effective_tcc as i32
+                        effective_tcc.round() as i32
                     ));
                     let lock_note = if let Some(saved) = saved_tcc {
-                        if saved != effective_tcc as i64 {
+                        if saved != effective_tcc.round() as i64 {
                             format!(
                                 "TjMax: {}°C · Hardware TCC offset is locked at {}°C by firmware (effective target: {}°C; saved config: {}°C).",
-                                tj, effective_tcc as i32, target_temp, saved
+                                tj,
+                                effective_tcc.round() as i32,
+                                target_temp,
+                                saved
                             )
                         } else {
                             format!(
                                 "TjMax: {}°C · Hardware TCC offset is locked at {}°C by firmware (effective target: {}°C).",
-                                tj, effective_tcc as i32, target_temp
+                                tj,
+                                effective_tcc.round() as i32,
+                                target_temp
                             )
                         }
                     } else {
                         format!(
                             "TjMax: {}°C · Hardware TCC offset is locked at {}°C by firmware (effective target: {}°C).",
-                            tj, effective_tcc as i32, target_temp
+                            tj,
+                            effective_tcc.round() as i32,
+                            target_temp
                         )
                     };
                     tcc_row_load.set_subtitle(&lock_note);
@@ -852,15 +987,16 @@ pub fn build_page() -> gtk::Box {
                         "{}°C ({}: {}°C)",
                         target_temp,
                         i18n::t("tcc_offset_str"),
-                        effective_tcc as i32
+                        effective_tcc.round() as i32
                     ));
-                    if tj != 100 {
-                        tcc_row_load.set_subtitle(&format!(
-                            "{} (TjMax: {}°C)",
-                            i18n::t("tcc_sub"),
-                            tj
-                        ));
-                    }
+                    let min_target = tj - (tcc_max.round() as i32);
+                    tcc_row_load.set_subtitle(&format!(
+                        "{} (TjMax: {}°C · {}°C–{}°C)",
+                        i18n::t("tcc_sub"),
+                        tj,
+                        min_target,
+                        tj
+                    ));
                 }
             }
         }
@@ -874,28 +1010,48 @@ pub fn build_page() -> gtk::Box {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
                 );
-                if let Some(boot_pl1) = state.get("boot_pl1_w").and_then(|v| v.as_f64()) {
-                    *def_pl1_load.borrow_mut() = boot_pl1;
-                    pl1_row_load.set_subtitle(&format!(
-                        "{} (Initially observed: {:.0} W)",
-                        i18n::t("pl1_sub"),
-                        boot_pl1
-                    ));
+                let pl1_min = state.get("pl1_min_w").and_then(|v| v.as_f64()).unwrap_or(15.0);
+                let pl1_max = state
+                    .get("pl1_max_w")
+                    .and_then(|v| v.as_f64())
+                    .filter(|&m| m > pl1_min)
+                    .unwrap_or(160.0);
+                let pl2_min = state.get("pl2_min_w").and_then(|v| v.as_f64()).unwrap_or(25.0);
+                let pl2_max = state
+                    .get("pl2_max_w")
+                    .and_then(|v| v.as_f64())
+                    .filter(|&m| m > pl2_min)
+                    .unwrap_or(200.0);
+
+                syncing_pl_load.set(true);
+                if pl1_max > pl1_min {
+                    pl1_s_load.set_range(pl1_min, pl1_max);
                 }
-                if let Some(boot_pl2) = state.get("boot_pl2_w").and_then(|v| v.as_f64()) {
-                    *def_pl2_load.borrow_mut() = boot_pl2;
-                    pl2_row_load.set_subtitle(&format!(
-                        "{} (Initially observed: {:.0} W)",
-                        i18n::t("pl2_sub"),
-                        boot_pl2
-                    ));
+                if pl2_max > pl2_min {
+                    pl2_s_load.set_range(pl2_min, pl2_max);
                 }
+
+                let boot_pl1 = state.get("boot_pl1_w").and_then(|v| v.as_f64());
+                if let Some(b1) = boot_pl1 {
+                    *def_pl1_load.borrow_mut() = b1.clamp(pl1_min, pl1_max);
+                }
+                pl1_row_load.set_subtitle(&format_power_sub("pl1_sub", pl1_min, pl1_max, boot_pl1));
+
+                let boot_pl2 = state.get("boot_pl2_w").and_then(|v| v.as_f64());
+                if let Some(b2) = boot_pl2 {
+                    *def_pl2_load.borrow_mut() = b2.clamp(pl2_min, pl2_max);
+                }
+                pl2_row_load.set_subtitle(&format_power_sub("pl2_sub", pl2_min, pl2_max, boot_pl2));
+
                 if let Some(pl1) = state.get("pl1_w").and_then(|v| v.as_f64()) {
-                    pl1_s_load.set_value(pl1);
+                    pl1_s_load.set_value(pl1.clamp(pl1_min, pl1_max));
                 }
                 if let Some(pl2) = state.get("pl2_w").and_then(|v| v.as_f64()) {
-                    pl2_s_load.set_value(pl2);
+                    pl2_s_load.set_value(pl2.clamp(pl2_min, pl2_max));
                 }
+                pl1_lbl_load.set_label(&format!("{} W", pl1_s_load.value().round() as i32));
+                pl2_lbl_load.set_label(&format!("{} W", pl2_s_load.value().round() as i32));
+                syncing_pl_load.set(false);
             }
         }
     });

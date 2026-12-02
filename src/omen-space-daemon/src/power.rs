@@ -1344,6 +1344,28 @@ impl PowerService {
 
     // ── Intel RAPL power limits ────────────────────────────────────────────────
 
+    fn resolve_power_bounds(
+        &self,
+        current_pl: Option<(u32, u32)>,
+    ) -> crate::tuning_limits::PowerLimitBounds {
+        let specs = crate::sysmon::get_hardware_specs();
+        let caps = crate::capabilities::detect(
+            &specs.board_name,
+            &specs.product_name,
+            &specs.cpu_spec,
+        );
+        let hw_rapl_max = crate::tuning_limits::read_rapl_hw_max_w();
+        let baseline = self.rapl_baseline.as_ref().map(|(b, _)| (b.pl1_w, b.pl2_w));
+        crate::tuning_limits::resolve_power_limits(
+            &caps,
+            &specs.cpu_spec,
+            &specs.product_name,
+            hw_rapl_max,
+            baseline,
+            current_pl,
+        )
+    }
+
     async fn apply_rapl_limits(pl1: u32, pl2: u32) {
         let specs = crate::sysmon::get_hardware_specs();
         let is_amd = specs.cpu_spec.to_uppercase().contains("AMD");
@@ -1426,6 +1448,7 @@ impl PowerService {
         }
 
         let (gpu_ctgp, gpu_ppab) = read_gpu_boost_state().await;
+        let pl_bounds = self.resolve_power_bounds(Some((real_pl1, real_pl2)));
 
         let last_error = self.last_error.lock().await.clone();
         let json = serde_json::json!({
@@ -1440,6 +1463,11 @@ impl PowerService {
             "tcc_offset": cfg.tcc_offset,
             "pl1_w": real_pl1,
             "pl2_w": real_pl2,
+            "pl1_min_w": pl_bounds.pl1_min_w,
+            "pl1_max_w": pl_bounds.pl1_max_w,
+            "pl2_min_w": pl_bounds.pl2_min_w,
+            "pl2_max_w": pl_bounds.pl2_max_w,
+            "power_limits_source": pl_bounds.source,
             "boot_pl1_w": self.rapl_baseline.as_ref().map(|(b,_)| b.pl1_w),
             "boot_pl2_w": self.rapl_baseline.as_ref().map(|(b,_)| b.pl2_w),
             "baseline_available": self.rapl_baseline.is_some(),
@@ -1489,18 +1517,29 @@ impl PowerService {
 
     /// SetPowerLimits — mirrors Python SetPowerLimits(enabled, pl1, pl2).
     async fn set_power_limits(&self, enabled: bool, pl1: i32, pl2: i32) -> String {
-        // Strict range validation (allows 210W+ HX laptops such as 8E9A)
-        if enabled && !(1..=250).contains(&pl1) {
-            warn!("SetPowerLimits: pl1={} out of safe range [1, 250]", pl1);
-            return "FAIL".to_string();
-        }
-        if enabled && !(1..=300).contains(&pl2) {
-            warn!("SetPowerLimits: pl2={} out of safe range [1, 300]", pl2);
-            return "FAIL".to_string();
-        }
-        let pl2 = pl2.max(pl1); // clamp: pl2 must >= pl1
-
         let (target_pl1, target_pl2) = if enabled {
+            let bounds = self.resolve_power_bounds(None);
+            if !(bounds.pl1_min_w as i32..=bounds.pl1_max_w as i32).contains(&pl1) {
+                warn!(
+                    "SetPowerLimits: pl1={}W out of device range [{}W, {}W]",
+                    pl1, bounds.pl1_min_w, bounds.pl1_max_w
+                );
+                return format!(
+                    "FAIL: pl1={}W out of device range [{}W, {}W]",
+                    pl1, bounds.pl1_min_w, bounds.pl1_max_w
+                );
+            }
+            if !(bounds.pl2_min_w as i32..=bounds.pl2_max_w as i32).contains(&pl2) {
+                warn!(
+                    "SetPowerLimits: pl2={}W out of device range [{}W, {}W]",
+                    pl2, bounds.pl2_min_w, bounds.pl2_max_w
+                );
+                return format!(
+                    "FAIL: pl2={}W out of device range [{}W, {}W]",
+                    pl2, bounds.pl2_min_w, bounds.pl2_max_w
+                );
+            }
+            let pl2 = pl2.max(pl1); // clamp: pl2 must >= pl1
             (pl1 as u32, pl2 as u32)
         } else if let Some((b, _)) = &self.rapl_baseline {
             (b.pl1_w, b.pl2_w)
