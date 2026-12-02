@@ -24,6 +24,7 @@ mod rgb;
 mod ryzen;
 mod settings_backup;
 mod sysmon;
+mod tuning_limits;
 mod undervolt;
 mod wmi_diagnostics;
 

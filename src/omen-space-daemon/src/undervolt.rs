@@ -412,6 +412,46 @@ impl UndervoltService {
         }
         None
     }
+
+    fn resolve_bounds(
+        &self,
+        tj_max: i32,
+        current_core: Option<i32>,
+        current_cache: Option<i32>,
+        current_tcc: Option<i32>,
+    ) -> crate::tuning_limits::UndervoltBounds {
+        let specs = crate::sysmon::get_hardware_specs();
+        let caps =
+            crate::capabilities::detect(&specs.board_name, &specs.product_name, &specs.cpu_spec);
+        let kernel_tcc_max = if self.is_amd {
+            None
+        } else {
+            crate::tuning_limits::read_intel_tcc_cooling_max()
+        };
+        crate::tuning_limits::resolve_undervolt_limits(
+            &caps,
+            &specs.cpu_spec,
+            self.is_amd,
+            tj_max,
+            kernel_tcc_max,
+            current_core,
+            current_cache,
+            current_tcc,
+        )
+    }
+
+    fn live_tj_max(&self) -> (i32, Option<i32>, bool) {
+        if self.is_amd {
+            let specs = crate::sysmon::get_hardware_specs();
+            (
+                crate::tuning_limits::read_amd_tj_max_c(&specs.cpu_spec),
+                None,
+                false,
+            )
+        } else {
+            read_intel_tcc_hw()
+        }
+    }
 }
 
 // ── D-Bus interface ────────────────────────────────────────────────────────────
@@ -421,11 +461,6 @@ impl UndervoltService {
     /// SetOffset(plane, offset_mv) — write voltage offset to Intel MSR 0x150.
     /// Mirrors Python intel_undervolt.set_offset().
     async fn set_offset(&self, plane: String, offset_mv: i32) -> String {
-        let mv = if self.is_amd {
-            offset_mv.clamp(-30, 30)
-        } else {
-            offset_mv.clamp(-250, 0)
-        };
         let Some(idx) = plane_index(&plane) else {
             warn!("SetOffset: unknown plane '{}'", plane);
             return "FAIL".to_string();
@@ -435,6 +470,19 @@ impl UndervoltService {
             warn!("SetOffset: MSR or ryzenadj not available");
             return "FAIL".to_string();
         }
+
+        let (tj_max, _, _) = self.live_tj_max();
+        let bounds = self.resolve_bounds(tj_max, None, None, None);
+        if self.is_amd && !bounds.co_supported {
+            warn!("SetOffset: Curve Optimizer is not supported on this AMD processor");
+            return "FAIL: Curve Optimizer is not supported on this AMD processor".to_string();
+        }
+        let (min_v, max_v) = if plane.eq_ignore_ascii_case("core") {
+            (bounds.core_min, bounds.core_max)
+        } else {
+            (bounds.cache_min, bounds.cache_max)
+        };
+        let mv = offset_mv.clamp(min_v, max_v);
 
         if self.voltage_locked {
             if mv == 0 {
@@ -460,7 +508,7 @@ impl UndervoltService {
         }
 
         if self.is_amd {
-            if plane == "core" {
+            if plane.eq_ignore_ascii_case("core") {
                 let _ = std::process::Command::new("ryzenadj")
                     .arg(format!("--set-coall={}", mv))
                     .output();
@@ -503,17 +551,19 @@ impl UndervoltService {
         "OK".to_string()
     }
 
-    /// SetTccOffset(val) — write Intel TCC (thermal throttle) offset to native sysfs or MSR 0x1a2.
-    /// Mirrors Python SetTccOffset(). Range 0–15.
+    /// SetTccOffset(val) — write Intel TCC (thermal throttle) offset to native sysfs or MSR 0x1a2,
+    /// or AMD RyzenAdj `--tctl-temp` relative to detected TjMax.
     async fn set_tcc_offset(&self, val: i32) -> String {
-        let val = val.clamp(0, 15);
-
         if !self.available {
             return "FAIL: TCC offset interface unavailable".to_string();
         }
 
+        let (tj_max, hw_off, locked) = self.live_tj_max();
+        let bounds = self.resolve_bounds(tj_max, None, None, hw_off);
+        let val = val.clamp(bounds.tcc_min, bounds.tcc_max);
+
         if self.is_amd {
-            let max_temp = 100 - val;
+            let max_temp = (bounds.tj_max - val).max(65);
             let ok = std::process::Command::new("ryzenadj")
                 .arg(format!("--tctl-temp={}", max_temp))
                 .output()
@@ -523,7 +573,6 @@ impl UndervoltService {
                 return "FAIL: ryzenadj failed to set tctl-temp".to_string();
             }
         } else {
-            let (_tj_max, hw_off, locked) = read_intel_tcc_hw();
             if locked {
                 if hw_off == Some(val) {
                     return "OK".to_string();
@@ -636,23 +685,35 @@ impl UndervoltService {
             warning = Some("RyzenAdj is not installed. Please install ryzenadj to use AMD Undervolting & Power Limits.".to_string());
         }
 
-        let (tj_max, hw_tcc_offset, tcc_locked) = if self.is_amd {
-            (100, None, false)
-        } else {
-            read_intel_tcc_hw()
-        };
+        let (tj_max, hw_tcc_offset, tcc_locked) = self.live_tj_max();
         let effective_tcc = hw_tcc_offset.unwrap_or(cfg.tcc_offset);
+        let bounds = self.resolve_bounds(
+            tj_max,
+            cfg.offsets.get("core").copied(),
+            cfg.offsets.get("cache").copied(),
+            Some(effective_tcc),
+        );
 
         let json = serde_json::json!({
             "available": self.available,
             "is_amd": self.is_amd,
             "voltage_locked": self.voltage_locked,
             "offsets": cfg.offsets,
+            "core_min": bounds.core_min,
+            "core_max": bounds.core_max,
+            "core_step": bounds.core_step,
+            "cache_min": bounds.cache_min,
+            "cache_max": bounds.cache_max,
+            "cache_step": bounds.cache_step,
+            "co_supported": bounds.co_supported,
             "tcc_offset": effective_tcc,
             "saved_tcc_offset": cfg.tcc_offset,
             "hw_tcc_offset": hw_tcc_offset,
             "tcc_locked": tcc_locked,
-            "tj_max": tj_max,
+            "tcc_min": bounds.tcc_min,
+            "tcc_max": bounds.tcc_max,
+            "tj_max": bounds.tj_max,
+            "limits_source": bounds.source,
             "external_controller": external,
             "warning": warning,
         });
@@ -670,9 +731,10 @@ impl UndervoltService {
             for (plane, &val) in &cfg.offsets {
                 result.insert(plane.to_string(), (val as f64).into());
             }
+            let (tj_max, _, _) = self.live_tj_max();
             result.insert(
                 "tcc_target_c".into(),
-                (100u64 - cfg.tcc_offset as u64).into(),
+                ((tj_max - cfg.tcc_offset).max(0) as u64).into(),
             );
         } else {
             if !self.voltage_locked {
