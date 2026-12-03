@@ -52,6 +52,67 @@ fn is_desktop_process(pid: u32) -> bool {
     }
 }
 
+/// True for a per-GPU NVIDIA device node such as `/dev/nvidia0`. Every process doing real work
+/// on the card (GL, Vulkan, CUDA, NVML) opens one; the shared control nodes
+/// (`nvidiactl`, `nvidia-modeset`, `nvidia-uvm`) are not counted on their own.
+fn is_nvidia_gpu_node(target: &str) -> bool {
+    target
+        .strip_prefix("/dev/nvidia")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Processes that keep `/dev/nvidia0` open without doing GPU work.
+fn is_idle_holder(pid: u32) -> bool {
+    // /proc/<pid>/comm is truncated to 15 bytes.
+    const IDLE: &[&str] = &["nvidia-persiste"];
+    is_desktop_process(pid)
+        || fs::read_to_string(format!("/proc/{}/comm", pid))
+            .is_ok_and(|name| IDLE.contains(&name.trim()))
+}
+
+/// Whether any process other than this daemon, the compositor or nvidia-persistenced has the
+/// dGPU open. Uses only /proc, so it is safe to call while the card is idle.
+fn has_dgpu_clients() -> bool {
+    let me = std::process::id();
+    let Ok(procs) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in procs.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        let holds_gpu = fds.flatten().any(|fd| {
+            fs::read_link(fd.path())
+                .ok()
+                .and_then(|t| t.to_str().map(is_nvidia_gpu_node))
+                .unwrap_or(false)
+        });
+        if holds_gpu && !is_idle_holder(pid) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Drops the cached NVML instance (nvmlShutdown) so the daemon holds no handles on an idle card.
+fn release_nvml() {
+    if let Some(lock) = NVML_INSTANCE.get() {
+        if let Ok(mut guard) = lock.try_lock() {
+            *guard = None;
+        }
+    }
+}
+
 pub fn check_nvidia_state() -> Option<bool> {
     if let Some(path) = get_nvidia_dgpu_path() {
         let status_path = path.join("power/runtime_status");
@@ -129,11 +190,34 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
             return;
         }
 
-        // Get or initialize the cached NVML instance
-        let nvml_lock = NVML_INSTANCE.get_or_init(|| Mutex::new(nvml_wrapper::Nvml::init().ok()));
+        // Look for real dGPU clients in /proc before touching NVML. Reading fd links never
+        // keeps the card busy, but NVML queries do: polling it while the card was idle-but-awake
+        // kept it from staying idle long enough to reach runtime D3.
+        if !has_dgpu_clients() {
+            release_nvml();
+            let res = GpuMetrics {
+                has_clients: false,
+                temp: None,
+                power: None,
+                util: None,
+            };
+            let _ = tx.send(res.clone());
+            if let Ok(mut c_guard) = CACHED_GPU_METRICS.lock() {
+                *c_guard = Some((res, std::time::Instant::now()));
+            }
+            return;
+        }
+
+        // Initialized only while clients exist and released when they go away, so the daemon
+        // holds no NVML handles on an idle card.
+        let nvml_lock = NVML_INSTANCE.get_or_init(|| Mutex::new(None));
 
         // Use try_lock() to avoid piling up threads if one is blocked in D3cold/D0 transition
         if let Ok(mut nvml_guard) = nvml_lock.try_lock() {
+            if nvml_guard.is_none() {
+                *nvml_guard = nvml_wrapper::Nvml::init().ok();
+            }
+            let mut idle = false;
             if let Some(nvml) = nvml_guard.as_mut() {
                 if let Ok(device) = nvml.device_by_index(0) {
                     // Desktop compositors keep an idle graphics/compute context open on the dGPU even
@@ -167,6 +251,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                     if let Ok(p) = device.power_usage() {
                         power = Some(p as f64 / 1000.0);
                     }
+                    idle = !has_clients;
                     let res = GpuMetrics {
                         has_clients,
                         temp,
@@ -178,6 +263,9 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                         *c_guard = Some((res, std::time::Instant::now()));
                     }
                 }
+            }
+            if idle {
+                *nvml_guard = None;
             }
         }
     });
@@ -247,5 +335,25 @@ mod tests {
         assert!(!is_desktop_process(999_999_999));
         // Current process (cargo test runner) is not a desktop compositor
         assert!(!is_desktop_process(std::process::id()));
+    }
+
+    #[test]
+    fn test_is_nvidia_gpu_node() {
+        assert!(is_nvidia_gpu_node("/dev/nvidia0"));
+        assert!(is_nvidia_gpu_node("/dev/nvidia12"));
+        assert!(!is_nvidia_gpu_node("/dev/nvidiactl"));
+        assert!(!is_nvidia_gpu_node("/dev/nvidia-modeset"));
+        assert!(!is_nvidia_gpu_node("/dev/nvidia-uvm"));
+        assert!(!is_nvidia_gpu_node("/dev/nvidia"));
+        assert!(!is_nvidia_gpu_node("/dev/dri/renderD129"));
+        assert!(!is_nvidia_gpu_node("/dev/nvidia0 (deleted)"));
+    }
+
+    #[test]
+    fn test_has_dgpu_clients_ignores_self() {
+        // The test runner holds no NVIDIA nodes; on a machine without an NVIDIA GPU nothing does.
+        if !std::path::Path::new("/dev/nvidia0").exists() {
+            assert!(!has_dgpu_clients());
+        }
     }
 }
