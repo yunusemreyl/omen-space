@@ -826,8 +826,13 @@ pub fn build_interactive_keyboard(
         if i < msl_local.len() {
             *am_idx.borrow_mut() = i;
             let m = &msl_local[i];
-            if *sm_dd.borrow() == SelectionMode::Off {
-                match restored_selection_mode(*sm_dd.borrow(), detected_mode) {
+            // Copy the mode out first: a `RefCell` borrow taken inside the `match`
+            // scrutinee lives until the end of the `match`, and `set_active(true)`
+            // runs the toggle handler, which borrows it mutably (panic: "RefCell
+            // already borrowed", closing the GUI).
+            let current_sel = *sm_dd.borrow();
+            if current_sel == SelectionMode::Off {
+                match restored_selection_mode(current_sel, detected_mode) {
                     SelectionMode::Key => btn_key_dd.set_active(true),
                     SelectionMode::Zone => btn_zone_dd.set_active(true),
                     _ => {}
@@ -1250,8 +1255,13 @@ pub fn build_interactive_keyboard(
         let btn_key_l = btn_key_color.clone();
         let btn_zone_l = btn_zone_color.clone();
         show_color_picker_popover(btn, Rc::new(move |hex| {
-            if *sm_l.borrow() == SelectionMode::Off {
-                match restored_selection_mode(*sm_l.borrow(), detected_mode) {
+            // Copy the mode out first: a `RefCell` borrow taken inside the `match`
+            // scrutinee lives until the end of the `match`, and `set_active(true)`
+            // runs the toggle handler, which borrows it mutably (panic: "RefCell
+            // already borrowed", closing the GUI).
+            let current_sel = *sm_l.borrow();
+            if current_sel == SelectionMode::Off {
+                match restored_selection_mode(current_sel, detected_mode) {
                     SelectionMode::Key => btn_key_l.set_active(true),
                     SelectionMode::Zone => btn_zone_l.set_active(true),
                     _ => {}
