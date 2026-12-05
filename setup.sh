@@ -684,20 +684,20 @@ do_uninstall() {
     echo "Uninstallation complete!"
 }
 
-resolve_update_remote() {
-    local repo_dir="$1"
-    local origin_url=""
-    origin_url=$(git -c safe.directory="$repo_dir" -C "$repo_dir" remote get-url origin 2>/dev/null || true)
-    if git -c safe.directory="$repo_dir" -C "$repo_dir" remote get-url upstream >/dev/null 2>&1; then
-        echo "upstream"
-    elif [ -n "$origin_url" ] && [[ "$origin_url" != *"yunusemreyl/omen-space"* ]]; then
-        echo "https://github.com/yunusemreyl/omen-space.git"
-    else
-        echo "origin"
-    fi
-}
-
 prepare_update_repo() {
+    resolve_update_remote() {
+        local repo_dir="$1"
+        local origin_url=""
+        origin_url=$(git -c safe.directory="$repo_dir" -C "$repo_dir" remote get-url origin 2>/dev/null || true)
+        if git -c safe.directory="$repo_dir" -C "$repo_dir" remote get-url upstream >/dev/null 2>&1; then
+            echo "upstream"
+        elif [[ "$origin_url" == *"github.com"* ]] && [[ "$origin_url" != *"yunusemreyl/omen-space"* ]]; then
+            echo "https://github.com/yunusemreyl/omen-space.git"
+        else
+            echo "origin"
+        fi
+    }
+
     emit_step 1 12 "Fetching latest OmenSpace source from GitHub..."
     echo "====================================="
     echo " Updating OMENSpace repository..."
