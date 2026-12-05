@@ -685,6 +685,19 @@ do_uninstall() {
 }
 
 prepare_update_repo() {
+    resolve_update_remote() {
+        local repo_dir="$1"
+        local origin_url=""
+        origin_url=$(git -c safe.directory="$repo_dir" -C "$repo_dir" remote get-url origin 2>/dev/null || true)
+        if git -c safe.directory="$repo_dir" -C "$repo_dir" remote get-url upstream >/dev/null 2>&1; then
+            echo "upstream"
+        elif [[ "$origin_url" == *"github.com"* ]] && [[ "$origin_url" != *"yunusemreyl/omen-space"* ]]; then
+            echo "https://github.com/yunusemreyl/omen-space.git"
+        else
+            echo "origin"
+        fi
+    }
+
     emit_step 1 12 "Fetching latest OmenSpace source from GitHub..."
     echo "====================================="
     echo " Updating OMENSpace repository..."
@@ -709,7 +722,9 @@ prepare_update_repo() {
                 echo "ERROR: Cached checkout contains local changes; preserve them before updating." >&2
                 return 1
             fi
-            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" fetch origin main --prune
+            local cache_remote
+            cache_remote=$(resolve_update_remote "$CACHE_REPO")
+            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" fetch "$cache_remote" main --prune
             git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" merge --ff-only FETCH_HEAD
         else
             rm -rf "$CACHE_REPO"
@@ -722,21 +737,23 @@ prepare_update_repo() {
     fi
 
     if [ -d ".git" ] && [ "${OMEN_POST_PULL:-0}" != "1" ]; then
-        echo "Pulling latest changes from origin/main in $SCRIPT_DIR..."
+        local update_remote
+        update_remote=$(resolve_update_remote "$SCRIPT_DIR")
+        echo "Pulling latest changes from ${update_remote} (main) in $SCRIPT_DIR..."
         if [ -n "$(git -c safe.directory="$SCRIPT_DIR" status --porcelain)" ]; then
             echo "ERROR: Local source changes found in $SCRIPT_DIR. Commit or stash them before updating." >&2
             return 1
         fi
 
-        if git -c safe.directory="$SCRIPT_DIR" fetch origin main --prune; then
+        if git -c safe.directory="$SCRIPT_DIR" fetch "$update_remote" main --prune; then
             if ! git -c safe.directory="$SCRIPT_DIR" merge --ff-only FETCH_HEAD; then
-                echo "ERROR: Local history diverges from origin/main. Resolve it before updating; no commits were discarded." >&2
+                echo "ERROR: Local history diverges from ${update_remote}/main. Resolve it before updating; no commits were discarded." >&2
                 return 1
             fi
             export OMEN_POST_PULL=1
             exec bash "$SCRIPT_DIR/setup.sh" update "$@"
         else
-            echo "Warning: Failed to fetch from origin/main. Building current checkout..."
+            echo "Warning: Failed to fetch from ${update_remote} (main). Building current checkout..."
         fi
     fi
 }
