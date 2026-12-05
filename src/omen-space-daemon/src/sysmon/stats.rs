@@ -266,6 +266,9 @@ pub fn fetch_system_stats() -> SystemStats {
         if let Some(metrics) = fetch_gpu_metrics_with_timeout() {
             stats.gpu_sample_state = if metrics.temp.is_some() || metrics.power.is_some() {
                 omen_types::GpuSampleState::Active
+            } else if !metrics.has_clients {
+                // No dGPU clients: NVML is deliberately not queried so the card can suspend.
+                omen_types::GpuSampleState::Deferred
             } else {
                 omen_types::GpuSampleState::Unavailable
             };
