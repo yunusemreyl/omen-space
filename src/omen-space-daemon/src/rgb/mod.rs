@@ -216,6 +216,41 @@ struct RgbInner {
     dirty_lightbar: bool,
     dirty_save: bool,
     last_save_request: Option<std::time::Instant>,
+    /// The keyboard is off only because the desktop switched it off through
+    /// `omen::kbd_backlight` (KDE / GNOME on lid close, idle or screen off).
+    /// That is session state: it is not written to `rgb.json`, so the keyboard
+    /// does not stay dark after a reboot when the desktop never switched it
+    /// back on (e.g. lid closed, then suspend or shutdown).
+    desktop_off: bool,
+}
+
+/// Apply a keyboard level (0-100) set by the desktop through `uleds`.
+/// Returns whether the change should be saved: an "off" from the desktop is
+/// kept for this session only, a brightness level is saved.
+fn apply_desktop_level(config: &mut RgbConfig, desktop_off: &mut bool, level: u32) -> bool {
+    if level == 0 {
+        if config.power {
+            *desktop_off = true;
+        }
+        // Keep the stored brightness so switching back on restores it.
+        config.power = false;
+        false
+    } else {
+        config.brightness = level.min(100);
+        config.power = true;
+        *desktop_off = false;
+        true
+    }
+}
+
+/// The configuration as it should be written to disk: a desktop-initiated
+/// "off" is not persisted.
+fn persisted_config(config: &RgbConfig, desktop_off: bool) -> RgbConfig {
+    let mut cfg = config.clone();
+    if desktop_off {
+        cfg.power = true;
+    }
+    cfg
 }
 
 #[derive(Clone, Copy)]
@@ -342,6 +377,7 @@ impl RgbService {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
         let wakeup = Arc::new(tokio::sync::Notify::new());
 
@@ -496,17 +532,17 @@ impl RgbService {
                 if clamped == uleds_level(g.config.power, g.config.brightness) {
                     continue;
                 }
-                if clamped == 0 {
-                    // Off from the desktop: keep the stored brightness so
-                    // turning it back on restores the previous level.
-                    g.config.power = false;
-                } else {
-                    g.config.brightness = clamped;
-                    g.config.power = true;
-                }
+                let RgbInner {
+                    config,
+                    desktop_off,
+                    ..
+                } = &mut *g;
+                let save = apply_desktop_level(config, desktop_off, clamped);
                 g.dirty_state = true;
-                g.dirty_save = true;
-                g.last_save_request = Some(std::time::Instant::now());
+                if save {
+                    g.dirty_save = true;
+                    g.last_save_request = Some(std::time::Instant::now());
+                }
             }
             wakeup.notify_one();
         }
@@ -614,7 +650,7 @@ impl RgbService {
                     if due {
                         g.dirty_save = false;
                         g.last_save_request = None;
-                        save_config = Some(g.config.clone());
+                        save_config = Some(persisted_config(&g.config, g.desktop_off));
                     } else if let Some(t) = g.last_save_request {
                         let rem = std::time::Duration::from_millis(400)
                             .saturating_sub(frame_start.duration_since(t))
@@ -1336,6 +1372,7 @@ impl RgbService {
                 g.config.mode = "static".to_string();
             }
             g.config.power = true;
+            g.desktop_off = false;
             g.config.hw_effects = false;
             if g.config.colors.len() < 17 {
                 g.config.colors.resize(17, "0099ED".to_string());
@@ -1376,6 +1413,7 @@ impl RgbService {
                 g.config.mode = mode_str;
                 g.config.speed = new_speed;
                 g.config.power = true;
+                g.desktop_off = false;
                 g.dirty_state = true;
             }
             g.dirty_save = true;
@@ -1401,6 +1439,7 @@ impl RgbService {
         {
             let mut g = self.inner.lock().await;
             g.config.power = power_val;
+            g.desktop_off = false;
             g.config.brightness = brightness;
             g.config.direction = direction_str;
             g.dirty_state = true;
@@ -1663,6 +1702,7 @@ impl RgbService {
         g.config.per_key_colors = normalized;
         g.config.mode = "per_key_custom".to_string();
         g.config.power = true;
+        g.desktop_off = false;
         g.config.hw_effects = false;
         g.dirty_state = true;
         g.dirty_save = true;
@@ -1738,6 +1778,44 @@ mod uleds_tests {
         assert_eq!(brightness_percent(100), Some(100));
         assert_eq!(brightness_percent(-5), None);
         assert_eq!(brightness_percent(101), None);
+    }
+
+    #[test]
+    fn desktop_off_is_session_only_and_brightness_is_saved() {
+        use super::{apply_desktop_level, persisted_config, RgbConfig};
+        let mut cfg = RgbConfig {
+            power: true,
+            brightness: 60,
+            ..Default::default()
+        };
+        let mut desktop_off = false;
+
+        // Lid closed: KDE switches the keyboard off. Not saved.
+        assert!(!apply_desktop_level(&mut cfg, &mut desktop_off, 0));
+        assert!(!cfg.power && desktop_off);
+        assert_eq!(cfg.brightness, 60, "brightness kept for switching back on");
+        let saved = persisted_config(&cfg, desktop_off);
+        assert!(saved.power, "rgb.json keeps the keyboard on");
+
+        // Desktop switches it back on at 40 %: saved, flag cleared.
+        assert!(apply_desktop_level(&mut cfg, &mut desktop_off, 40));
+        assert!(cfg.power && !desktop_off);
+        assert_eq!(cfg.brightness, 40);
+        assert!(persisted_config(&cfg, desktop_off).power);
+    }
+
+    #[test]
+    fn desktop_off_does_not_turn_on_a_keyboard_switched_off_in_omen_space() {
+        use super::{apply_desktop_level, persisted_config, RgbConfig};
+        // Switched off in OMEN Space: that is persisted.
+        let mut cfg = RgbConfig {
+            power: false,
+            ..Default::default()
+        };
+        let mut desktop_off = false;
+        assert!(!apply_desktop_level(&mut cfg, &mut desktop_off, 0));
+        assert!(!desktop_off);
+        assert!(!persisted_config(&cfg, desktop_off).power);
     }
 
     #[test]
@@ -1929,6 +2007,7 @@ mod regression_rgb {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
 
         RgbService::apply_state(inner).await;
@@ -1986,6 +2065,7 @@ mod regression_rgb {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
 
         RgbService::apply_state(inner).await;
@@ -2145,6 +2225,7 @@ mod regression_rgb {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
         let svc = RgbService {
             inner: inner.clone(),
@@ -2210,6 +2291,7 @@ mod regression_rgb {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
         let wakeup = Arc::new(tokio::sync::Notify::new());
         let handle = tokio::spawn(RgbService::rgb_engine_loop(inner.clone(), wakeup.clone()));
@@ -2393,6 +2475,7 @@ mod regression_rgb {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
 
         // Enter software per-key mode first.
@@ -2461,6 +2544,7 @@ mod regression_rgb {
             dirty_lightbar: false,
             dirty_save: false,
             last_save_request: None,
+            desktop_off: false,
         }));
         let wakeup = Arc::new(tokio::sync::Notify::new());
         let handle = tokio::spawn(RgbService::rgb_engine_loop(inner.clone(), wakeup.clone()));
