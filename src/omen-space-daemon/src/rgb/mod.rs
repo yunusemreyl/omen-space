@@ -599,7 +599,8 @@ impl RgbService {
         // Static per-key modes are written once; the keyboard firmware can then
         // overwrite them on its own (e.g. holding Fn lights only the Fn keys and
         // the previous colours never come back). Fn alone produces no HID or WMI
-        // event, so periodically re-apply the static state instead.
+        // event, so periodically re-apply the static state instead. Skipped when
+        // hardware / Fn effects are on: the firmware owns the lighting then.
         const STATIC_REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
         let mut last_static_refresh = std::time::Instant::now();
         let mut static_refresh: Option<RgbConfig> = None;
@@ -644,6 +645,7 @@ impl RgbService {
                     && g.config.brightness > 0
                     && has_per_key
                     && !is_primax_mcu
+                    && !g.config.hw_effects
                     && (g.config.mode == "static" || g.config.mode == "per_key_custom");
                 let dirty_state = std::mem::take(&mut g.dirty_state);
                 if dirty_state {
