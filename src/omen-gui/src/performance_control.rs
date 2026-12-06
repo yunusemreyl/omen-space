@@ -913,21 +913,35 @@ pub fn build_page() -> gtk::Box {
     let show_u = show_gpu.clone();
     let drag_u = dragging.clone();
     let da_u = da.clone();
-    gesture.connect_drag_update(move |g, _ox, oy| {
+    gesture.connect_drag_update(move |g, ox, oy| {
         let idx = match *drag_u.borrow() {
             Some(i) => i,
             None => return,
         };
-        if let Some((_sx, sy)) = g.start_point() {
+        if let Some((sx, sy)) = g.start_point() {
+            let aw = (da_u.width() as f64 - PAD_L - PAD_R).max(1.0);
             let ah = (da_u.height() as f64 - PAD_T - PAD_B).max(1.0);
+            let x = (sx + ox).clamp(PAD_L, PAD_L + aw);
             let y = (sy + oy).clamp(PAD_T, PAD_T + ah);
+            let new_temp = (40.0 + (x - PAD_L) / aw * 60.0).round();
             let new_speed = ((1.0 - (y - PAD_T) / ah) * 100.0).clamp(0.0, 100.0);
             let is_gpu = *show_u.borrow();
-            if is_gpu {
-                gpu_u.borrow_mut()[idx].1 = new_speed;
+            let mut pts = if is_gpu {
+                gpu_u.borrow_mut()
             } else {
-                cpu_u.borrow_mut()[idx].1 = new_speed;
+                cpu_u.borrow_mut()
+            };
+            if idx >= pts.len() {
+                return;
             }
+            // Keep points ordered: a point can move between its neighbours only.
+            let lo = if idx > 0 { pts[idx - 1].0 + 1.0 } else { 40.0 };
+            let hi = if idx + 1 < pts.len() {
+                pts[idx + 1].0 - 1.0
+            } else {
+                100.0
+            };
+            pts[idx] = (new_temp.clamp(lo, hi.max(lo)), new_speed);
             da_u.queue_draw();
         }
     });
@@ -937,6 +951,67 @@ pub fn build_page() -> gtk::Box {
         *drag_e.borrow_mut() = None;
     });
     da.add_controller(gesture);
+
+    // Index of the curve point under (x, y), if any.
+    fn point_at(pts: &[(f64, f64)], w: f64, h: f64, x: f64, y: f64) -> Option<usize> {
+        let aw = (w - PAD_L - PAD_R).max(1.0);
+        let ah = (h - PAD_T - PAD_B).max(1.0);
+        pts.iter().position(|p| {
+            let cx = PAD_L + (p.0 - 40.0) / 60.0 * aw;
+            let cy = PAD_T + (1.0 - p.1 / 100.0) * ah;
+            ((cx - x).powi(2) + (cy - y).powi(2)).sqrt() < 16.0
+        })
+    }
+
+    // Double-click on an empty spot adds a point.
+    let add_click = gtk::GestureClick::builder().button(1).build();
+    let cpu_a = cpu_pts.clone();
+    let gpu_a = gpu_pts.clone();
+    let show_a = show_gpu.clone();
+    let da_a = da.clone();
+    add_click.connect_pressed(move |_, n_press, x, y| {
+        if n_press != 2 {
+            return;
+        }
+        let mut pts = if *show_a.borrow() {
+            gpu_a.borrow_mut()
+        } else {
+            cpu_a.borrow_mut()
+        };
+        let (w, h) = (da_a.width() as f64, da_a.height() as f64);
+        if point_at(&pts, w, h, x, y).is_some() {
+            return;
+        }
+        let aw = (w - PAD_L - PAD_R).max(1.0);
+        let ah = (h - PAD_T - PAD_B).max(1.0);
+        let temp = 40.0 + (x - PAD_L) / aw * 60.0;
+        let speed = (1.0 - (y - PAD_T) / ah) * 100.0;
+        if crate::fan_curve_editor::insert_curve_point(&mut pts, temp, speed).is_some() {
+            da_a.queue_draw();
+        }
+    });
+    da.add_controller(add_click);
+
+    // Right-click on a point removes it.
+    let remove_click = gtk::GestureClick::builder().button(3).build();
+    let cpu_r = cpu_pts.clone();
+    let gpu_r = gpu_pts.clone();
+    let show_r = show_gpu.clone();
+    let da_r = da.clone();
+    remove_click.connect_pressed(move |_, _, x, y| {
+        let mut pts = if *show_r.borrow() {
+            gpu_r.borrow_mut()
+        } else {
+            cpu_r.borrow_mut()
+        };
+        let (w, h) = (da_r.width() as f64, da_r.height() as f64);
+        if let Some(i) = point_at(&pts, w, h, x, y) {
+            if crate::fan_curve_editor::remove_curve_point(&mut pts, i) {
+                da_r.queue_draw();
+            }
+        }
+    });
+    da.add_controller(remove_click);
 
     // CPU / GPU pill toggle
     let show_cpu_pill = show_gpu.clone();
