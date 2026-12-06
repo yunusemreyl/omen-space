@@ -266,7 +266,7 @@ static bool hp_omen_board_in_list(const char *const *boards, size_t count)
 static bool hp_omen_board_is_per_key(void)
 {
 	static const char *const boards[] = {
-		"8D42", "8D87", "8D88", "8E9A", "8E9F",
+		"8D41", "8D42", "8D87", "8D88", "8E9A", "8E9F",
 	};
 
 	return hp_omen_board_in_list(boards, ARRAY_SIZE(boards));
@@ -275,7 +275,7 @@ static bool hp_omen_board_is_per_key(void)
 static bool hp_omen_board_is_per_key_lightbar(void)
 {
 	static const char *const boards[] = {
-		"8D42", "8D88", "8E9A", "8E9F",
+		"8D41", "8D42", "8D88", "8E9A", "8E9F",
 	};
 
 	return hp_omen_board_in_list(boards, ARRAY_SIZE(boards));
