@@ -4297,6 +4297,10 @@ static const struct dmi_system_id broken_omen_hpc_guid_boards[] __initconst = {
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8A4C") },
 	},
 	{
+		/* 8A4D: OMEN by HP Gaming Laptop 16-k0001sa (#444) */
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8A4D") },
+	},
+	{
 		/* 8A50: OMEN by HP Gaming Laptop 16-n0xxx */
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8A50") },
 	},

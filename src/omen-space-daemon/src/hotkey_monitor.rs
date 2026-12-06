@@ -127,6 +127,21 @@ pub(crate) fn resolve_hotkey(
     }
 }
 
+/// Device-aware wrapper around [`resolve_hotkey`]: code 200 is `KEY_PLAYCD` in
+/// evdev (sent by Bluetooth AVRCP headsets and media remotes), so only treat it
+/// as the raw OMEN scancode on devices that do not also advertise `KEY_PAUSECD`.
+pub(crate) fn resolve_hotkey_for_device(
+    key_code: u16,
+    mods: &ModState,
+    binding: &HotkeySpec,
+    allow_raw_200: bool,
+) -> Option<&'static str> {
+    if key_code == 200 && !allow_raw_200 {
+        return None;
+    }
+    resolve_hotkey(key_code, mods, binding)
+}
+
 /// `~/.config/omenspace/settings.json` of the active graphical user.
 fn settings_path() -> Option<PathBuf> {
     crate::notifier::DesktopNotifier::active_user_home()
@@ -218,7 +233,8 @@ impl HotkeyMonitor {
 
     async fn monitor_loop(connection: Connection, binding: Arc<RwLock<HotkeySpec>>) {
         loop {
-            let mut matching_devices: Vec<std::path::PathBuf> = Vec::new();
+            // (device path, accept raw code 200 as the OMEN key on this device)
+            let mut matching_devices: Vec<(std::path::PathBuf, bool)> = Vec::new();
             let mut omen_device_found = false;
 
             if let Ok(mut dir) = tokio::fs::read_dir("/dev/input").await {
@@ -249,11 +265,14 @@ impl HotkeyMonitor {
                                 a.contains(evdev::RelativeAxisType::REL_X)
                                     || a.contains(evdev::RelativeAxisType::REL_Y)
                             });
+                            let raw200_is_omen = !dev
+                                .supported_keys()
+                                .is_some_and(|k| k.contains(Key::KEY_PAUSECD));
                             if has_prog1 {
                                 omen_device_found = true;
                             }
                             if is_keyboard && !is_mouse {
-                                matching_devices.push(path);
+                                matching_devices.push((path, raw200_is_omen));
                             }
                         }
                     }
@@ -279,7 +298,7 @@ impl HotkeyMonitor {
             let shared_mods: Arc<Mutex<SharedModState>> =
                 Arc::new(Mutex::new(SharedModState::default()));
             let last_overlay_emit: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-            for (device_id, path) in matching_devices.into_iter().enumerate() {
+            for (device_id, (path, raw200_is_omen)) in matching_devices.into_iter().enumerate() {
                 let conn = connection.clone();
                 let binding = binding.clone();
                 let shared_mods = shared_mods.clone();
@@ -341,7 +360,12 @@ impl HotkeyMonitor {
                                                 .read()
                                                 .map(|b| b.clone())
                                                 .unwrap_or_default();
-                                            if let Some(name) = resolve_hotkey(key_code, &mods, &spec) {
+                                            if let Some(name) = resolve_hotkey_for_device(
+                                                key_code,
+                                                &mods,
+                                                &spec,
+                                                raw200_is_omen,
+                                            ) {
                                                 if name == "overlay" {
                                                     let now = Instant::now();
                                                     let debounced = if let Ok(mut guard) = last_overlay_emit.lock() {

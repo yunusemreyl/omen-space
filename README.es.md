@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/Versi%C3%B3n-v2.6.4-e11d48?style=flat-square" alt="Versión v2.6.4" />
+      <img src="https://img.shields.io/badge/Versi%C3%B3n-v2.7.0-e11d48?style=flat-square" alt="Versión v2.7.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/Licencia-GPL--3.0-10b981?style=flat-square" alt="Licencia" />
@@ -37,7 +37,7 @@
 | **Monitor del Sistema** | Gráficos en tiempo real de 60 s con selector **Potencia / Temp / Carga** para CPU y GPU, barra resumen de potencia y modos activos, uso por disco, panel dedicado de **Batería y energía** y metadatos de firmware (`OS`, `BIOS`, `EC`, `NVIDIA`). |
 | **Energía y Batería** | Limitador de carga de batería HP WMI `0x2B` / nativo con histéresis (`stop`/`start`, protección apagado `hold` y bypass único al 100 %), límites Intel RAPL `PL1`/`PL2`, `TCC Offset`, undervolt por MSR (`UV_LOCK`), GPU Dynamic Boost y ajustes AMD Ryzen SMU. |
 | **Selector de Gráficos (MUX y PRIME)** | Cambio validado por hardware entre **Hybrid (MSHybrid)**, **Discrete (dGPU)**, **Advanced Optimus** e **Integrated**, enrutamiento de pantallas, estado pasivo `D3cold` y copia rápida de **PRIME Offload**. |
-| **RGB Studio** | Iluminación RGB de 4 zonas, zona única (Victus), barra de luz frontal, Desktop RGB y teclado por tecla HID (Darfon `0d62:54bf` / `0d62:30bf` y Primax `0xFF13`) con vista previa sincronizada, preajustes por tecla guardados, calibración física y distribución EN/DE/TR-Q. |
+| **RGB Studio** | Iluminación RGB de 4 zonas, zona única (Victus), barra de luz frontal, Desktop RGB y teclado por tecla HID (Darfon `0d62:54bf` / `0d62:30bf` y Primax `0xFF13`) con vista previa sincronizada, preajustes por tecla guardados, calibración física y distribución EN/DE/TR-Q/IT. |
 | **Control Rápido (`Shift+F2`, configurable)** | Superposición flotante nativa en Libadwaita con atajos de teclado (`1–3`, `Q/W/E`), soporte de teclas en múltiples dispositivos y telemetría en vivo. |
 | **Centro de Ajustes Unificado** | Pestañas **General \| Actualizaciones \| Diagnóstico** con volcado completo para GitHub, comprobación OTA + `fwupd` (LVFS) y perfiles automáticos por aplicación. |
 
@@ -87,7 +87,17 @@ curl -sSL https://raw.githubusercontent.com/yunusemreyl/omen-space/main/install.
 
 ---
 
-## Novedades en v2.6.4
+## Novedades en v2.7.0
+
+- **Migración completa del controlador a `/sys/class/leds` (`#419`, `#442`, `#443`):** Migra la iluminación RGB del teclado y barra de luz en `hp-omen-extra` a `led-class-multicolor` con agrupación WMI de 12 ms, restaura el control de brillo del escritorio vía `omen::kbd_backlight`, mantiene animaciones de 40 ms, corrige la barra de luz en OMEN MAX por tecla y añade soporte per-key HID para `8D41` (`#451`).
+- **Traducción al italiano (`Italiano (IT)`) y teclado IT (`#454`):** Traducción completa de `omen-gui` y `omen-overlay` al italiano y distribución física `IT` en RGB Studio (contribución de [@has2903](https://github.com/has2903)).
+- **Edición interactiva de curvas de ventilador (`#456`):** Doble clic para añadir puntos (2–16), clic derecho para eliminarlos y arrastre horizontal/vertical entre temperaturas vecinas en Rendimiento y el editor de preajustes ([@has2903](https://github.com/has2903)).
+- **Actualizador por canal (`#447`, `#449`):** Separa los canales `stable` (etiquetas de lanzamiento) y `canary` (commits de `main`) en `setup.sh`, `install.sh`, `omen-gui` y `omen-space-daemon`, actualizando desde `upstream` y preservando etiquetas locales.
+- **Correcciones de RGB, dGPU, atajos, iconos y placas (`#444`, `#445`, `#446`, `#448`, `#450`, `#452`, `#453`):** Refresco periódico de colores estáticos per-key, corrección de fallo al cambiar efecto con RGB apagado y persistencia tras apagado del escritorio, omisión de NVML sin clientes activos para mantener `D3cold`, filtro contra `KEY_PLAYCD` (`200`) en auriculares Bluetooth AVRCP, respaldo `Adwaita` para iconos en KDE/Breeze, etiqueta de encendido en Lightbar y verificación de placa `8A4D`.
+
+---
+
+## Anteriormente en v2.6.4
 
 - **Prevención y recuperación automática frente al límite `0 W` PL1/PL2 (`400 MHz`) (`#435`, `#439`):** Excluye `8D40`, `8D3F`, `8EDF` y `8F21` (junto a `8D2F`/`8EDD`/`8EEC`/`8EEF`) del reinicio `0x29 / 0x00`, elimina ese reinicio del arranque y keep-alive de 90 s, añade detección Intel MSR `0x610` con restauración inmediata + bloqueo automático, suma recuperación continua en el demonio sobre dominios MSR y MMIO (`intel-rapl:0` / `intel-rapl-mmio:0`) y alinea la validación en `SetPowerLimits`.
 - **Límites dinámicos por dispositivo en Undervolt, `PL1`/`PL2` y `TCC Offset` (`#437`):** Añade límites por hardware en los 105 perfiles de `boards.json` y adapta dinámicamente los deslizadores y la validación del demonio combinando placa, CPU y telemetría `intel-rapl` / `TCC Offset` / `k10temp`.

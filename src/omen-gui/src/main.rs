@@ -97,6 +97,15 @@ fn main() {
 
         let display = gtk::gdk::Display::default().unwrap();
         let icon_theme = gtk::IconTheme::for_display(&display);
+        let missing_standard_symbolic = !icon_theme.has_icon("dialog-warning-symbolic")
+            || !icon_theme.has_icon("software-update-available-symbolic")
+            || !icon_theme.has_icon("video-display-symbolic");
+        if missing_standard_symbolic
+            && (std::path::Path::new("/usr/share/icons/Adwaita").exists()
+                || std::path::Path::new("/usr/local/share/icons/Adwaita").exists())
+        {
+            icon_theme.set_theme_name(Some("Adwaita"));
+        }
         icon_theme.add_search_path("assets");
         icon_theme.add_search_path("/usr/share/omen-space/assets");
 
