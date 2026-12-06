@@ -18,7 +18,7 @@ impl From<Lang> for Language {
     fn from(lang: Lang) -> Self {
         match lang {
             Lang::Tr => Language::Tr,
-            Lang::En | Lang::Es | Lang::Zh => Language::En,
+            Lang::En | Lang::Es | Lang::Zh | Lang::It => Language::En,
         }
     }
 }
