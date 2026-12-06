@@ -478,16 +478,18 @@ pub enum KeyboardLayout {
     En,
     De,
     TrQ,
+    It,
 }
 
 impl KeyboardLayout {
-    pub const LABELS: [&'static str; 3] = ["EN", "DE", "TR-Q"];
+    pub const LABELS: [&'static str; 4] = ["EN", "DE", "TR-Q", "IT"];
 
     pub fn code(self) -> &'static str {
         match self {
             Self::En => "en",
             Self::De => "de",
             Self::TrQ => "trq",
+            Self::It => "it",
         }
     }
 
@@ -496,6 +498,7 @@ impl KeyboardLayout {
             Self::En => 0,
             Self::De => 1,
             Self::TrQ => 2,
+            Self::It => 3,
         }
     }
 
@@ -503,6 +506,7 @@ impl KeyboardLayout {
         match idx {
             1 => Self::De,
             2 => Self::TrQ,
+            3 => Self::It,
             _ => Self::En,
         }
     }
@@ -511,6 +515,7 @@ impl KeyboardLayout {
         match raw.trim().to_ascii_lowercase().as_str() {
             "de" | "german" => Self::De,
             "trq" | "tr-q" | "tr_q" | "tr" | "turkish" => Self::TrQ,
+            "it" | "italian" => Self::It,
             _ => Self::En,
         }
     }
@@ -548,6 +553,19 @@ impl KeyboardLayout {
                 (",", "Ö"),
                 (".", "Ç"),
                 ("/", "."),
+                ("Alt_R", "AltGr"),
+            ],
+            Self::It => &[
+                ("~", "\\"),
+                ("-", "'"),
+                ("=", "ì"),
+                ("[", "è"),
+                ("]", "+"),
+                ("\\", "ù"),
+                (";", "ò"),
+                ("'", "à"),
+                ("/", "-"),
+                ("Del", "Canc"),
                 ("Alt_R", "AltGr"),
             ],
         };
@@ -594,7 +612,7 @@ mod capability_detection_tests {
     fn keyboard_layout_round_trips_and_maps_trq_keycaps() {
         use super::KeyboardLayout;
 
-        assert_eq!(KeyboardLayout::LABELS, ["EN", "DE", "TR-Q"]);
+        assert_eq!(KeyboardLayout::LABELS, ["EN", "DE", "TR-Q", "IT"]);
         for (raw, expected) in [
             ("en", KeyboardLayout::En),
             ("DE", KeyboardLayout::De),
@@ -604,12 +622,19 @@ mod capability_detection_tests {
             ("tr_q", KeyboardLayout::TrQ),
             ("tr", KeyboardLayout::TrQ),
             ("turkish", KeyboardLayout::TrQ),
+            ("IT", KeyboardLayout::It),
+            ("italian", KeyboardLayout::It),
             ("unknown", KeyboardLayout::En),
         ] {
             assert_eq!(KeyboardLayout::from_saved(raw), expected, "raw={raw}");
         }
 
-        for layout in [KeyboardLayout::En, KeyboardLayout::De, KeyboardLayout::TrQ] {
+        for layout in [
+            KeyboardLayout::En,
+            KeyboardLayout::De,
+            KeyboardLayout::TrQ,
+            KeyboardLayout::It,
+        ] {
             assert_eq!(KeyboardLayout::from_saved(layout.code()), layout);
             assert_eq!(KeyboardLayout::from_index(layout.index()), layout);
         }
@@ -633,6 +658,22 @@ mod capability_detection_tests {
             ("Alt_R", "AltGr"),
         ] {
             assert_eq!(trq.get(us).map(String::as_str), Some(tr), "key={us}");
+        }
+
+        let it = KeyboardLayout::It.keycap_labels();
+        for (us, local) in [
+            ("~", "\\"),
+            ("-", "'"),
+            ("=", "ì"),
+            ("[", "è"),
+            ("]", "+"),
+            ("\\", "ù"),
+            (";", "ò"),
+            ("'", "à"),
+            ("/", "-"),
+            ("Del", "Canc"),
+        ] {
+            assert_eq!(it.get(us).map(String::as_str), Some(local), "key={us}");
         }
     }
 
