@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::i18n;
-use omen_types::is_newer_semver;
+use omen_types::{is_channel_update_available, is_newer_semver};
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const COMPILED_GIT_SHA: &str = env!("OMEN_GIT_SHA");
@@ -61,13 +61,20 @@ pub(crate) fn format_update_badge(check: &RemoteUpdateCheck) -> String {
     }
 }
 
-pub(super) fn resolve_installed_build() -> (String, String, String) {
+pub(super) fn resolve_installed_build() -> (String, String, String, String) {
+    let mut ver = CURRENT_VERSION.to_string();
+    let mut channel = "stable".to_string();
     if let Ok(text) = std::fs::read_to_string("/etc/omen-space/build_info.json") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            let ver = v["version"]
+            ver = v["version"]
                 .as_str()
                 .filter(|s| !s.is_empty() && *s != "unknown")
                 .unwrap_or(CURRENT_VERSION)
+                .to_string();
+            channel = v["update_channel"]
+                .as_str()
+                .filter(|value| *value == "stable" || *value == "canary")
+                .unwrap_or("stable")
                 .to_string();
             let sha = v["commit_sha"].as_str().unwrap_or("").trim().to_string();
             let short = v["commit_short"].as_str().unwrap_or("").trim().to_string();
@@ -77,7 +84,7 @@ pub(super) fn resolve_installed_build() -> (String, String, String) {
                 } else {
                     sha.chars().take(7).collect()
                 };
-                return (ver, sha, s);
+                return (ver, sha, s, channel);
             }
         }
     }
@@ -92,7 +99,7 @@ pub(super) fn resolve_installed_build() -> (String, String, String) {
     } else {
         "unknown".to_string()
     };
-    (CURRENT_VERSION.to_string(), sha, short)
+    (ver, sha, short, channel)
 }
 
 pub(super) fn strip_ansi_codes(input: &str) -> String {
@@ -156,7 +163,8 @@ pub(crate) async fn check_github_updates_cached_async() -> RemoteUpdateCheck {
 }
 
 pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
-    let (installed_ver, installed_sha, installed_short) = resolve_installed_build();
+    let (installed_ver, installed_sha, installed_short, update_channel) = resolve_installed_build();
+    let is_canary = update_channel == "canary";
 
     let commit_url = format!(
         "https://api.github.com/repos/{}/commits?sha=main&per_page=30",
@@ -178,8 +186,8 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
     );
 
     let commit_raw = match commit_res {
-        Ok(raw) => raw,
-        Err(_) => {
+        Ok(raw) => Some(raw),
+        Err(_) if is_canary => {
             return RemoteUpdateCheck {
                 installed_ver: installed_ver.clone(),
                 installed_short,
@@ -193,34 +201,39 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
                 ),
             };
         }
+        Err(_) => None,
     };
 
-    let (remote_sha, head_msg_raw) = match omen_types::parse_commit_metadata(&commit_raw) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            return RemoteUpdateCheck {
-                installed_ver: installed_ver.clone(),
-                installed_short,
-                remote_ver: installed_ver,
-                remote_short: "unknown".to_string(),
-                commits_ahead: 0,
-                update_available: false,
-                changelog: String::new(),
-                error: Some(
-                    "Could not verify the upstream commit. Retry the update check.".to_string(),
-                ),
-            };
-        }
-    };
+    let (remote_sha, head_msg_raw) =
+        match commit_raw.as_deref().map(omen_types::parse_commit_metadata) {
+            Some(Ok(parsed)) => parsed,
+            Some(Err(_)) if is_canary => {
+                return RemoteUpdateCheck {
+                    installed_ver: installed_ver.clone(),
+                    installed_short,
+                    remote_ver: installed_ver,
+                    remote_short: "unknown".to_string(),
+                    commits_ahead: 0,
+                    update_available: false,
+                    changelog: String::new(),
+                    error: Some(
+                        "Could not verify the upstream commit. Retry the update check.".to_string(),
+                    ),
+                };
+            }
+            _ => (installed_sha.clone(), String::new()),
+        };
     let remote_short: String = remote_sha.chars().take(7).collect();
     let head_msg = head_msg_raw.lines().next().unwrap_or("").to_string();
 
     let mut remote_ver = installed_ver.clone();
     let mut release_notes = String::new();
+    let mut release_valid = false;
 
     if let Ok(rel_str) = release_res {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&rel_str) {
-            if let Some(tag) = v["tag_name"].as_str() {
+            if let Some(tag) = v["tag_name"].as_str().filter(|t| !t.trim().is_empty()) {
+                release_valid = true;
                 let clean = tag.trim_start_matches('v');
                 if is_newer_semver(&remote_ver, clean) {
                     remote_ver = clean.to_string();
@@ -232,14 +245,35 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
         }
     }
 
-    if let Ok(cargo_str) = cargo_res {
-        for line in cargo_str.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("version") && trimmed.contains('=') {
-                if let Some(ver) = trimmed.split('"').nth(1) {
-                    let clean = ver.trim_start_matches('v');
-                    if is_newer_semver(&remote_ver, clean) {
-                        remote_ver = clean.to_string();
+    if !is_canary && !release_valid {
+        return RemoteUpdateCheck {
+            installed_ver: installed_ver.clone(),
+            installed_short,
+            remote_ver: installed_ver,
+            remote_short: if remote_short.is_empty() {
+                "unknown".to_string()
+            } else {
+                remote_short
+            },
+            commits_ahead: 0,
+            update_available: false,
+            changelog: String::new(),
+            error: Some(
+                "Could not verify the latest GitHub release. Retry the update check.".to_string(),
+            ),
+        };
+    }
+
+    if is_canary {
+        if let Ok(cargo_str) = cargo_res {
+            for line in cargo_str.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("version") && trimmed.contains('=') {
+                    if let Some(ver) = trimmed.split('"').nth(1) {
+                        let clean = ver.trim_start_matches('v');
+                        if is_newer_semver(&remote_ver, clean) {
+                            remote_ver = clean.to_string();
+                        }
                     }
                     break;
                 }
@@ -251,9 +285,15 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
     let mut comparison_error = None;
     let mut commit_list = Vec::new();
 
-    if installed_sha != "unknown" && remote_sha != "unknown" && installed_sha != remote_sha {
-        if let Ok(Some((ahead, items))) =
-            omen_types::parse_commits_list_ahead(&commit_raw, &installed_sha)
+    if is_canary
+        && installed_sha != "unknown"
+        && remote_sha != "unknown"
+        && installed_sha != remote_sha
+    {
+        if let Ok(Some((ahead, items))) = commit_raw
+            .as_deref()
+            .ok_or_else(|| "Missing commit metadata".to_string())
+            .and_then(|raw| omen_types::parse_commits_list_ahead(raw, &installed_sha))
         {
             commits_ahead = ahead;
             for (sha_s, msg_s) in items.into_iter().take(20) {
@@ -302,11 +342,14 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
     }
 
     let ver_newer = is_newer_semver(&installed_ver, &remote_ver);
-    let sha_newer = installed_sha != "unknown"
-        && remote_sha != "unknown"
-        && installed_sha != remote_sha
-        && commits_ahead > 0;
-    let update_available = ver_newer || sha_newer;
+    let update_available = is_channel_update_available(
+        &update_channel,
+        ver_newer,
+        &installed_sha,
+        &remote_sha,
+        commits_ahead,
+    );
+    let sha_newer = update_available && !ver_newer;
 
     let changelog = if !commit_list.is_empty() {
         commit_list.join("\n")
@@ -330,7 +373,7 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
             None
         } else {
             comparison_error.or_else(|| {
-                (installed_sha == "unknown").then(|| {
+                (is_canary && installed_sha == "unknown").then(|| {
                     "Installed commit is unknown; only version information could be compared."
                         .to_string()
                 })
@@ -430,12 +473,15 @@ pub(super) async fn run_driver_repair() -> Result<(), String> {
 
 fn build_pkexec_update_command() -> tokio::process::Command {
     let valid_repo_setup = resolve_repo_setup_script();
+    let (_, _, _, update_channel) = resolve_installed_build();
+    let channel_env = format!("OMEN_UPDATE_CHANNEL={update_channel}");
 
     let mut cmd_builder = tokio::process::Command::new("pkexec");
     cmd_builder
         .arg("env")
         .arg("OMEN_UPDATER_UI=1")
-        .arg("OMEN_NONINTERACTIVE=1");
+        .arg("OMEN_NONINTERACTIVE=1")
+        .arg(&channel_env);
 
     if let Some(setup_path) = valid_repo_setup {
         cmd_builder
@@ -616,7 +662,7 @@ pub(super) fn execute_update(
             ui.step_row.set_title(i18n::t("update_completed"));
             ui.step_row.set_subtitle(i18n::t("updater_step_done"));
 
-            let (new_ver, _new_sha, new_short) = resolve_installed_build();
+            let (new_ver, _new_sha, new_short, _channel) = resolve_installed_build();
             ui.version_badge.set_label(&format!("v{}", new_ver));
             if new_short != "unknown" {
                 ui.commit_badge.set_label(&format!("#{}", new_short));

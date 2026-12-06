@@ -41,11 +41,13 @@ class UpdateSafety(unittest.TestCase):
         git(repo, "config", "user.name", "Fixture")
         git(repo, "config", "user.email", "fixture@example.invalid")
 
-    def invoke(self):
+    def invoke(self, extra_env=None, args=""):
         script = 'set -e\nSCRIPT_DIR="$PWD"\nOMEN_UPDATER_UI=1\nOMEN_POST_PULL=0\nemit_step() { :; }\n'
-        return subprocess.run(["bash", "-c", script + self.function + "\nprepare_update_repo\n"],
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(extra_env or {})}
+        return subprocess.run(["bash", "-s"],
+                              input=script + self.function + f"\nprepare_update_repo {args}\n",
                               cwd=self.work, text=True, capture_output=True,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                              env=env)
 
     def remote_commit(self):
         other = self.root / "other"
@@ -98,6 +100,33 @@ class UpdateSafety(unittest.TestCase):
                                 cwd=driver, capture_output=True, text=True)
         self.assertEqual(result.returncode, 7)
         self.assertNotIn("unexpected success", result.stdout)
+
+    def test_stable_update_checks_out_release_tag_and_preserves_local_tags(self):
+        self.remote_commit()
+        other = self.root / "tagger"
+        git(self.root, "clone", str(self.origin), str(other))
+        self.configure(other)
+        git(other, "tag", "v2.6.4")
+        git(other, "tag", "v9.9.9-rc1")
+        git(other, "push", "origin", "v2.6.4", "v9.9.9-rc1")
+
+        # Local contributor tag must not be deleted or overwritten by stable fetch.
+        git(self.work, "tag", "local-contrib")
+        result = self.invoke(extra_env={"OMEN_UPDATE_CHANNEL": "stable"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), git(other, "rev-parse", "v2.6.4^{commit}"))
+        self.assertIn("local-contrib", git(self.work, "tag", "--list").splitlines())
+
+    def test_canary_update_after_diverged_local_commit_keeps_local_commit(self):
+        self.remote_commit()
+        (self.work / "local-work").write_text("keep me\n")
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-m", "local contribution")
+        head = git(self.work, "rev-parse", "HEAD")
+        result = self.invoke(extra_env={"OMEN_UPDATE_CHANNEL": "canary"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("diverges", result.stderr)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
 
 
 if __name__ == "__main__":

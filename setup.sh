@@ -497,14 +497,28 @@ do_install() {
     echo "$SCRIPT_DIR" > /etc/omen-space/repo_path
 
     # Record installed build metadata (version + git commit + timestamp)
-    local pkg_ver git_sha git_short now_iso
+    local pkg_ver git_sha git_short now_iso update_channel exact_tag
     pkg_ver=$(grep -m1 '^version[[:space:]]*=' "$SCRIPT_DIR/src/omen-gui/Cargo.toml" 2>/dev/null | sed -E 's/.*"([^"]+)".*/\1/' || echo "unknown")
     git_sha=$(git -c safe.directory="$SCRIPT_DIR" -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
     git_short=$(git -c safe.directory="$SCRIPT_DIR" -C "$SCRIPT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
     now_iso=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "")
+    if [ -n "${OMEN_UPDATE_CHANNEL:-}" ]; then
+        if [ "$OMEN_UPDATE_CHANNEL" = "canary" ]; then
+            update_channel="canary"
+        else
+            update_channel="stable"
+        fi
+    else
+        update_channel="canary"
+        exact_tag=$(git -c safe.directory="$SCRIPT_DIR" -C "$SCRIPT_DIR" describe --tags --exact-match HEAD 2>/dev/null || true)
+        if [[ "$exact_tag" == "v${pkg_ver}" ]]; then
+            update_channel="stable"
+        fi
+    fi
     cat <<EOF > /etc/omen-space/build_info.json
 {
   "version": "${pkg_ver}",
+  "update_channel": "${update_channel}",
   "commit_sha": "${git_sha}",
   "commit_short": "${git_short}",
   "updated_at": "${now_iso}",
@@ -698,10 +712,60 @@ prepare_update_repo() {
         fi
     }
 
+    resolve_stable_tag() {
+        local repo_dir="$1"
+        local remote_url="$2"
+        local tag=""
+        if [[ "$remote_url" == *"github.com/yunusemreyl/omen-space"* ]] && command -v curl >/dev/null 2>&1; then
+            tag=$(curl -fsSL --connect-timeout 8 --max-time 15 \
+                -H "User-Agent: OmenSpace-Updater" \
+                "https://api.github.com/repos/yunusemreyl/omen-space/releases/latest" 2>/dev/null \
+                | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' \
+                | head -n 1 || true)
+        fi
+        if [ -n "$tag" ] && git -c safe.directory="$repo_dir" -C "$repo_dir" rev-parse -q --verify "refs/omen-upstream-tags/${tag}^{commit}" >/dev/null 2>&1; then
+            echo "$tag"
+            return 0
+        fi
+        git -c safe.directory="$repo_dir" -C "$repo_dir" for-each-ref \
+            --format='%(refname)' 'refs/omen-upstream-tags/v*' 2>/dev/null \
+            | sed 's|^refs/omen-upstream-tags/||' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -Vr \
+            | head -n 1
+    }
+
     emit_step 1 12 "Fetching latest OmenSpace source from GitHub..."
     echo "====================================="
     echo " Updating OMENSpace repository..."
     echo "====================================="
+
+    local update_channel=""
+    local official_repo="https://github.com/yunusemreyl/omen-space.git"
+    local target_tag
+    for arg in "$@"; do
+        case "$arg" in
+            --stable) update_channel="stable" ;;
+            --canary) update_channel="canary" ;;
+        esac
+    done
+    if [ -z "$update_channel" ] && [ -n "${OMEN_UPDATE_CHANNEL:-}" ]; then
+        update_channel="$OMEN_UPDATE_CHANNEL"
+    fi
+    if [ -z "$update_channel" ] && [ -f "/etc/omen-space/build_info.json" ]; then
+        update_channel=$(sed -nE 's/.*"update_channel"[[:space:]]*:[[:space:]]*"(stable|canary)".*/\1/p' /etc/omen-space/build_info.json 2>/dev/null | head -n 1 || true)
+    fi
+    if [ -z "$update_channel" ]; then
+        if [ -d ".git" ] && git -c safe.directory="$SCRIPT_DIR" symbolic-ref -q HEAD >/dev/null 2>&1; then
+            update_channel="canary"
+        else
+            update_channel="stable"
+        fi
+    fi
+    if [ "$update_channel" != "canary" ]; then
+        update_channel="stable"
+    fi
+    export OMEN_UPDATE_CHANNEL="$update_channel"
 
     if [ ! -f "Cargo.toml" ]; then
         local saved_repo=""
@@ -722,13 +786,33 @@ prepare_update_repo() {
                 echo "ERROR: Cached checkout contains local changes; preserve them before updating." >&2
                 return 1
             fi
-            local cache_remote
-            cache_remote=$(resolve_update_remote "$CACHE_REPO")
-            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" fetch "$cache_remote" main --prune
-            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" merge --ff-only FETCH_HEAD
         else
             rm -rf "$CACHE_REPO"
-            git clone --depth 1 https://github.com/yunusemreyl/omen-space.git "$CACHE_REPO"
+            git clone --depth 1 "$official_repo" "$CACHE_REPO"
+        fi
+        local cache_remote cache_url
+        cache_remote=$(resolve_update_remote "$CACHE_REPO")
+        cache_url=$(git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" remote get-url "$cache_remote" 2>/dev/null || echo "$cache_remote")
+        if [ "$update_channel" = "stable" ]; then
+            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" fetch --prune --force "$cache_remote" '+refs/tags/v*:refs/omen-upstream-tags/v*'
+            target_tag=$(resolve_stable_tag "$CACHE_REPO" "$cache_url")
+            [ -n "$target_tag" ] || { echo "ERROR: No stable release tag found." >&2; return 1; }
+            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" checkout --detach "refs/omen-upstream-tags/$target_tag"
+        else
+            git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" fetch "$cache_remote" main --prune
+            if git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" symbolic-ref -q HEAD >/dev/null 2>&1; then
+                if ! git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" merge --ff-only FETCH_HEAD; then
+                    echo "ERROR: Cached history diverges from ${cache_remote}/main. Resolve it before updating; no commits were discarded." >&2
+                    return 1
+                fi
+            else
+                if git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" show-ref --verify --quiet refs/heads/main \
+                    && ! git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" merge-base --is-ancestor refs/heads/main FETCH_HEAD; then
+                    echo "ERROR: Cached history diverges from ${cache_remote}/main. Resolve it before updating; no commits were discarded." >&2
+                    return 1
+                fi
+                git -c safe.directory="$CACHE_REPO" -C "$CACHE_REPO" checkout -B main FETCH_HEAD
+            fi
         fi
         mkdir -p /etc/omen-space
         echo "$CACHE_REPO" > /etc/omen-space/repo_path
@@ -737,23 +821,45 @@ prepare_update_repo() {
     fi
 
     if [ -d ".git" ] && [ "${OMEN_POST_PULL:-0}" != "1" ]; then
-        local update_remote
+        local update_remote remote_url
         update_remote=$(resolve_update_remote "$SCRIPT_DIR")
-        echo "Pulling latest changes from ${update_remote} (main) in $SCRIPT_DIR..."
+        remote_url=$(git -c safe.directory="$SCRIPT_DIR" -C "$SCRIPT_DIR" remote get-url "$update_remote" 2>/dev/null || echo "$update_remote")
+        echo "Fetching latest $update_channel update from ${update_remote} in $SCRIPT_DIR..."
         if [ -n "$(git -c safe.directory="$SCRIPT_DIR" status --porcelain)" ]; then
             echo "ERROR: Local source changes found in $SCRIPT_DIR. Commit or stash them before updating." >&2
             return 1
         fi
 
-        if git -c safe.directory="$SCRIPT_DIR" fetch "$update_remote" main --prune; then
-            if ! git -c safe.directory="$SCRIPT_DIR" merge --ff-only FETCH_HEAD; then
-                echo "ERROR: Local history diverges from ${update_remote}/main. Resolve it before updating; no commits were discarded." >&2
-                return 1
+        if [ "$update_channel" = "stable" ]; then
+            if git -c safe.directory="$SCRIPT_DIR" fetch --prune --force "$update_remote" '+refs/tags/v*:refs/omen-upstream-tags/v*'; then
+                target_tag=$(resolve_stable_tag "$SCRIPT_DIR" "$remote_url")
+                [ -n "$target_tag" ] || { echo "ERROR: No stable release tag found." >&2; return 1; }
+                git -c safe.directory="$SCRIPT_DIR" -C "$SCRIPT_DIR" checkout --detach "refs/omen-upstream-tags/$target_tag"
+                export OMEN_POST_PULL=1
+                exec bash "$SCRIPT_DIR/setup.sh" update "$@"
+            else
+                echo "Warning: Failed to fetch release tags from ${update_remote}. Building current checkout..."
             fi
-            export OMEN_POST_PULL=1
-            exec bash "$SCRIPT_DIR/setup.sh" update "$@"
         else
-            echo "Warning: Failed to fetch from ${update_remote} (main). Building current checkout..."
+            if git -c safe.directory="$SCRIPT_DIR" fetch "$update_remote" main --prune; then
+                if git -c safe.directory="$SCRIPT_DIR" symbolic-ref -q HEAD >/dev/null 2>&1; then
+                    if ! git -c safe.directory="$SCRIPT_DIR" merge --ff-only FETCH_HEAD; then
+                        echo "ERROR: Local history diverges from ${update_remote}/main. Resolve it before updating; no commits were discarded." >&2
+                        return 1
+                    fi
+                else
+                    if git -c safe.directory="$SCRIPT_DIR" show-ref --verify --quiet refs/heads/main \
+                        && ! git -c safe.directory="$SCRIPT_DIR" merge-base --is-ancestor refs/heads/main FETCH_HEAD; then
+                        echo "ERROR: Local history diverges from ${update_remote}/main. Resolve it before updating; no commits were discarded." >&2
+                        return 1
+                    fi
+                    git -c safe.directory="$SCRIPT_DIR" checkout -B main FETCH_HEAD
+                fi
+                export OMEN_POST_PULL=1
+                exec bash "$SCRIPT_DIR/setup.sh" update "$@"
+            else
+                echo "Warning: Failed to fetch from ${update_remote} (main). Building current checkout..."
+            fi
         fi
     fi
 }

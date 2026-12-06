@@ -170,7 +170,7 @@ chmod +x setup.sh
 # 4. Run Setup
 # ------------------------------------------------------------------------------
 info "Starting installation (dependencies, kernel module, and build)..."
-./setup.sh install
+OMEN_UPDATE_CHANNEL="$CHANNEL" ./setup.sh install
 
 # Cleanup temporary files
 cd /tmp

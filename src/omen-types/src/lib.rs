@@ -743,9 +743,45 @@ pub fn is_newer_semver(current: &str, remote: &str) -> bool {
     }
 }
 
+/// Stable installs only follow releases; canary installs may also follow `main` commits.
+pub fn is_channel_update_available(
+    channel: &str,
+    semver_newer: bool,
+    installed_sha: &str,
+    latest_sha: &str,
+    commits_behind: u32,
+) -> bool {
+    semver_newer
+        || (channel == "canary"
+            && installed_sha != "unknown"
+            && latest_sha != "unknown"
+            && installed_sha != latest_sha
+            && commits_behind > 0)
+}
+
 #[cfg(test)]
 mod semver_tests {
-    use super::is_newer_semver;
+    use super::{is_channel_update_available, is_newer_semver};
+
+    #[test]
+    fn stable_updates_require_a_new_release() {
+        assert!(!is_channel_update_available(
+            "stable", false, "aaaaaaa", "bbbbbbb", 5
+        ));
+        assert!(is_channel_update_available(
+            "stable", true, "aaaaaaa", "bbbbbbb", 0
+        ));
+    }
+
+    #[test]
+    fn canary_updates_follow_new_commits() {
+        assert!(is_channel_update_available(
+            "canary", false, "aaaaaaa", "bbbbbbb", 5
+        ));
+        assert!(!is_channel_update_available(
+            "canary", false, "aaaaaaa", "aaaaaaa", 0
+        ));
+    }
 
     #[test]
     fn handles_equal_and_patch_minor_major_bumps() {
