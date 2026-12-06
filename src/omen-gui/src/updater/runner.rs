@@ -62,12 +62,19 @@ pub(crate) fn format_update_badge(check: &RemoteUpdateCheck) -> String {
 }
 
 pub(super) fn resolve_installed_build() -> (String, String, String, String) {
+    let mut ver = CURRENT_VERSION.to_string();
+    let mut channel = "stable".to_string();
     if let Ok(text) = std::fs::read_to_string("/etc/omen-space/build_info.json") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            let ver = v["version"]
+            ver = v["version"]
                 .as_str()
                 .filter(|s| !s.is_empty() && *s != "unknown")
                 .unwrap_or(CURRENT_VERSION)
+                .to_string();
+            channel = v["update_channel"]
+                .as_str()
+                .filter(|value| *value == "stable" || *value == "canary")
+                .unwrap_or("stable")
                 .to_string();
             let sha = v["commit_sha"].as_str().unwrap_or("").trim().to_string();
             let short = v["commit_short"].as_str().unwrap_or("").trim().to_string();
@@ -77,11 +84,6 @@ pub(super) fn resolve_installed_build() -> (String, String, String, String) {
                 } else {
                     sha.chars().take(7).collect()
                 };
-                let channel = v["update_channel"]
-                    .as_str()
-                    .filter(|value| *value == "stable" || *value == "canary")
-                    .unwrap_or("stable")
-                    .to_string();
                 return (ver, sha, s, channel);
             }
         }
@@ -97,12 +99,7 @@ pub(super) fn resolve_installed_build() -> (String, String, String, String) {
     } else {
         "unknown".to_string()
     };
-    (
-        CURRENT_VERSION.to_string(),
-        sha,
-        short,
-        "stable".to_string(),
-    )
+    (ver, sha, short, channel)
 }
 
 pub(super) fn strip_ansi_codes(input: &str) -> String {
@@ -231,10 +228,12 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
 
     let mut remote_ver = installed_ver.clone();
     let mut release_notes = String::new();
+    let mut release_valid = false;
 
     if let Ok(rel_str) = release_res {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&rel_str) {
-            if let Some(tag) = v["tag_name"].as_str() {
+            if let Some(tag) = v["tag_name"].as_str().filter(|t| !t.trim().is_empty()) {
+                release_valid = true;
                 let clean = tag.trim_start_matches('v');
                 if is_newer_semver(&remote_ver, clean) {
                     remote_ver = clean.to_string();
@@ -244,6 +243,25 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
                 release_notes = body.trim().to_string();
             }
         }
+    }
+
+    if !is_canary && !release_valid {
+        return RemoteUpdateCheck {
+            installed_ver: installed_ver.clone(),
+            installed_short,
+            remote_ver: installed_ver,
+            remote_short: if remote_short.is_empty() {
+                "unknown".to_string()
+            } else {
+                remote_short
+            },
+            commits_ahead: 0,
+            update_available: false,
+            changelog: String::new(),
+            error: Some(
+                "Could not verify the latest GitHub release. Retry the update check.".to_string(),
+            ),
+        };
     }
 
     if is_canary {
@@ -355,7 +373,7 @@ pub(crate) async fn check_github_updates_async() -> RemoteUpdateCheck {
             None
         } else {
             comparison_error.or_else(|| {
-                (installed_sha == "unknown").then(|| {
+                (is_canary && installed_sha == "unknown").then(|| {
                     "Installed commit is unknown; only version information could be compared."
                         .to_string()
                 })
@@ -455,12 +473,15 @@ pub(super) async fn run_driver_repair() -> Result<(), String> {
 
 fn build_pkexec_update_command() -> tokio::process::Command {
     let valid_repo_setup = resolve_repo_setup_script();
+    let (_, _, _, update_channel) = resolve_installed_build();
+    let channel_env = format!("OMEN_UPDATE_CHANNEL={update_channel}");
 
     let mut cmd_builder = tokio::process::Command::new("pkexec");
     cmd_builder
         .arg("env")
         .arg("OMEN_UPDATER_UI=1")
-        .arg("OMEN_NONINTERACTIVE=1");
+        .arg("OMEN_NONINTERACTIVE=1")
+        .arg(&channel_env);
 
     if let Some(setup_path) = valid_repo_setup {
         cmd_builder

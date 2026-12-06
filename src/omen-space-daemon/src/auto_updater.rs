@@ -86,7 +86,7 @@ impl AutoUpdateService {
             metadata_error
         } else if update_channel == "canary" && latest_sha == "unknown" {
             Some("Could not verify the upstream commit. Retry the update check.".to_string())
-        } else if installed_sha == "unknown" && !semver_newer {
+        } else if update_channel == "canary" && installed_sha == "unknown" && !semver_newer {
             Some(
                 "Installed commit is unknown; only version information could be compared."
                     .to_string(),
@@ -315,10 +315,12 @@ async fn fetch_github_update_metadata(
     let mut latest_version = format!("v{}", CURRENT_VERSION);
     let mut release_notes = String::new();
     let mut html_url = format!("https://github.com/{}/releases", REPO_OWNER_NAME);
+    let mut release_valid = false;
 
     if let Some(rel_json) = release_res {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&rel_json) {
-            if let Some(tag) = v["tag_name"].as_str() {
+            if let Some(tag) = v["tag_name"].as_str().filter(|t| !t.trim().is_empty()) {
+                release_valid = true;
                 if is_newer_semver(&latest_version, tag) {
                     latest_version = if tag.starts_with('v') {
                         tag.to_string()
@@ -365,7 +367,11 @@ async fn fetch_github_update_metadata(
     }
 
     let mut commits_behind = 0u32;
-    let mut comparison_error = None;
+    let mut comparison_error = if update_channel != "canary" && !release_valid {
+        Some("Could not verify the latest GitHub release. Retry the update check.".to_string())
+    } else {
+        None
+    };
     let mut commit_changelog = String::new();
     if update_channel == "canary"
         && installed_sha != "unknown"
