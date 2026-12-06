@@ -52,7 +52,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("ec_delegate", "Delegate to EC"),
     ("ec_delegate_tooltip", "BIOS / EC Hardware Control: Stops software fan overrides and hands fan control back to the HP Embedded Controller (EC) firmware curve."),
     ("custom_curve_title", "Custom Fan Curve"),
-    ("custom_curve_hint", "Drag points up/down to adjust fan speed"),
+    ("custom_curve_hint", "Drag points to adjust fan speed. Double-click to add a point, right-click a point to remove it."),
     ("cpu", "CPU"),
     ("gpu", "GPU"),
     ("apply", "Apply"),
