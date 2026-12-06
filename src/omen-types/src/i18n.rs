@@ -4,10 +4,11 @@ pub enum Lang {
     En,
     Es,
     Zh,
+    It,
 }
 
 /// Parses a language or POSIX locale identifier (e.g. `"tr"`, `"tr_TR.UTF-8"`,
-/// `"es-ES"`, `"en_US"`, `"turkish"`, `"spanish"`, `"english"`) into a [`Lang`].
+/// `"es-ES"`, `"en_US"`, `"it_IT"`, `"turkish"`, `"spanish"`, `"english"`) into a [`Lang`].
 /// Returns `None` for `"auto"`, empty strings, or unrecognized locales.
 pub fn parse_lang_code(raw: &str) -> Option<Lang> {
     let lower = raw.trim().to_ascii_lowercase();
@@ -42,6 +43,13 @@ pub fn parse_lang_code(raw: &str) -> Option<Lang> {
         || lower.contains("chinese")
     {
         Some(Lang::Zh)
+    } else if lower == "it"
+        || lower.starts_with("it_")
+        || lower.starts_with("it-")
+        || lower.starts_with("it.")
+        || lower.contains("italian")
+    {
+        Some(Lang::It)
     } else {
         None
     }
@@ -99,6 +107,9 @@ mod tests {
         }
         for s in ["zh", "ZH", "zh_CN", "zh_CN.UTF-8", "zh-Hans", "Chinese"] {
             assert_eq!(parse_lang_code(s), Some(Lang::Zh), "failed for {s}");
+        }
+        for s in ["it", "IT", "it_IT", "it_IT.UTF-8", "it-CH", "Italian"] {
+            assert_eq!(parse_lang_code(s), Some(Lang::It), "failed for {s}");
         }
         for s in ["", "   ", "auto", "C", "POSIX", "fr_FR.UTF-8", "de"] {
             assert_eq!(parse_lang_code(s), None, "expected None for {s}");

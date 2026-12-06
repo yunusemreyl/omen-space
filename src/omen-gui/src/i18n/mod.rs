@@ -6,6 +6,7 @@ use std::sync::RwLock;
 
 mod en;
 mod es;
+mod it;
 mod tr;
 mod zh;
 
@@ -21,6 +22,8 @@ pub enum Language {
     Es,
     #[serde(rename = "zh")]
     Zh,
+    #[serde(rename = "it")]
+    It,
 }
 
 impl From<Lang> for Language {
@@ -30,6 +33,7 @@ impl From<Lang> for Language {
             Lang::En => Language::En,
             Lang::Es => Language::Es,
             Lang::Zh => Language::Zh,
+            Lang::It => Language::It,
         }
     }
 }
@@ -42,6 +46,7 @@ impl Language {
             Language::En => "English (EN)",
             Language::Es => "Español (ES)",
             Language::Zh => "简体中文 (ZH)",
+            Language::It => "Italiano (IT)",
         }
     }
 
@@ -52,6 +57,7 @@ impl Language {
             Language::En => "en",
             Language::Es => "es",
             Language::Zh => "zh",
+            Language::It => "it",
         }
     }
 
@@ -61,6 +67,7 @@ impl Language {
             2 => Language::En,
             3 => Language::Es,
             4 => Language::Zh,
+            5 => Language::It,
             _ => Language::Auto,
         }
     }
@@ -72,6 +79,7 @@ impl Language {
             Language::En => 2,
             Language::Es => 3,
             Language::Zh => 4,
+            Language::It => 5,
         }
     }
 }
@@ -185,6 +193,9 @@ fn translate_for(lang: Language, key: &'static str) -> &'static str {
         Language::Zh => zh::translate(key)
             .or_else(|| en::translate(key))
             .unwrap_or(key),
+        Language::It => it::translate(key)
+            .or_else(|| en::translate(key))
+            .unwrap_or(key),
         _ => en::translate(key).unwrap_or(key),
     }
 }
@@ -233,6 +244,7 @@ mod tests {
         let tr_keys = collect_and_validate("tr", tr::ENTRIES);
         let es_keys = collect_and_validate("es", es::ENTRIES);
         let zh_keys = collect_and_validate("zh", zh::ENTRIES);
+        let it_keys = collect_and_validate("it", it::ENTRIES);
 
         let missing_in_tr: Vec<_> = en_keys.difference(&tr_keys).copied().collect();
         let extra_in_tr: Vec<_> = tr_keys.difference(&en_keys).copied().collect();
@@ -254,6 +266,13 @@ mod tests {
             missing_in_zh.is_empty() && extra_in_zh.is_empty(),
             "zh parity mismatch — missing in zh: {missing_in_zh:?}, extra in zh: {extra_in_zh:?}"
         );
+
+        let missing_in_it: Vec<_> = en_keys.difference(&it_keys).copied().collect();
+        let extra_in_it: Vec<_> = it_keys.difference(&en_keys).copied().collect();
+        assert!(
+            missing_in_it.is_empty() && extra_in_it.is_empty(),
+            "it parity mismatch — missing in it: {missing_in_it:?}, extra in it: {extra_in_it:?}"
+        );
     }
 
     #[test]
@@ -262,6 +281,7 @@ mod tests {
         assert_eq!(translate_for(Language::Tr, "nav_settings"), "Ayarlar");
         assert_eq!(translate_for(Language::Es, "nav_settings"), "Ajustes");
         assert_eq!(translate_for(Language::Zh, "nav_settings"), "设置");
+        assert_eq!(translate_for(Language::It, "nav_settings"), "Impostazioni");
         assert_eq!(
             translate_for(Language::En, "nonexistent_key_xyz"),
             "nonexistent_key_xyz"
