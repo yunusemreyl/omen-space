@@ -596,8 +596,16 @@ impl RgbService {
         let mut last_frame_at = std::time::Instant::now();
         let mut recent_keys: Vec<(f64, f64, f64)> = Vec::with_capacity(32);
         let mut last_uleds_level: Option<u32> = None;
+        // Static per-key modes are written once; the keyboard firmware can then
+        // overwrite them on its own (e.g. holding Fn lights only the Fn keys and
+        // the previous colours never come back). Fn alone produces no HID or WMI
+        // event, so periodically re-apply the static state instead.
+        const STATIC_REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
+        let mut last_static_refresh = std::time::Instant::now();
+        let mut static_refresh: Option<RgbConfig> = None;
 
         loop {
+            let static_hold: bool;
             let frame_start = std::time::Instant::now();
             let dt = frame_start
                 .duration_since(last_frame_at)
@@ -631,7 +639,21 @@ impl RgbService {
                     && (!g.config.hw_effects || !is_primax_mcu);
                 g.evdev_monitor.set_active(is_interactive);
 
+                static_hold = !g.calibrating
+                    && g.config.power
+                    && g.config.brightness > 0
+                    && has_per_key
+                    && !is_primax_mcu
+                    && (g.config.mode == "static" || g.config.mode == "per_key_custom");
                 let dirty_state = std::mem::take(&mut g.dirty_state);
+                if dirty_state {
+                    last_static_refresh = frame_start;
+                } else if static_hold
+                    && frame_start.duration_since(last_static_refresh) >= STATIC_REFRESH
+                {
+                    last_static_refresh = frame_start;
+                    static_refresh = Some(g.config.clone());
+                }
                 let dirty_lightbar = std::mem::take(&mut g.dirty_lightbar);
                 let apply_config = if dirty_state || dirty_lightbar {
                     Some(g.config.clone())
@@ -981,7 +1003,9 @@ impl RgbService {
                 && is_primax_mcu
                 && snap.hid_per_key.is_primax_mode_active();
 
+            let static_refresh_cfg = static_refresh.take();
             let has_blocking_work = snap.dirty_state
+                || static_refresh_cfg.is_some()
                 || snap.dirty_lightbar
                 || snap.save_config.is_some()
                 || release_primax_hw
@@ -1017,6 +1041,9 @@ impl RgbService {
                         }
                     } else if release_primax_hw {
                         hid_per_key.release_primax_to_hw();
+                    }
+                    if let Some(ref config) = static_refresh_cfg {
+                        Self::refresh_static_per_key_sync(&hid_per_key, config);
                     }
 
                     if let Some(b) = enter_per_key_brightness {
@@ -1122,6 +1149,12 @@ impl RgbService {
                     _ = tokio::time::sleep(tokio::time::Duration::from_millis(wait_ms)) => {}
                     _ = wakeup.notified() => {}
                 }
+            } else if static_hold {
+                let deadline = tokio::time::Instant::from_std(last_static_refresh + STATIC_REFRESH);
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {}
+                    _ = wakeup.notified() => {}
+                }
             } else {
                 wakeup.notified().await;
             }
@@ -1180,6 +1213,38 @@ impl RgbService {
                 *last_lightbar_level = level;
             }
         }
+    }
+
+    /// Keyboard-only re-write of a static / per-key-custom layout, without
+    /// touching the lightbar or the WMI zones (see `STATIC_REFRESH`).
+    fn refresh_static_per_key_sync(hid_per_key: &HidPerKeyBackend, config: &RgbConfig) {
+        let brightness = config.brightness;
+        let scale = hid_per_key.is_lamparray() || hid_per_key.is_primax_mcu();
+        let key_colors: Vec<(u8, u8, u8)> = if config.mode == "static" {
+            static_colors_for_per_key(&config.colors, brightness, scale)
+        } else {
+            let scaler = if scale {
+                (brightness as f64 / 100.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            config
+                .per_key_colors
+                .iter()
+                .take(HidPerKeyBackend::TOTAL_KEY_COUNT)
+                .map(|hex| {
+                    let (r, g_c, b) = parse_hex_color(hex);
+                    (
+                        (r as f64 * scaler) as u8,
+                        (g_c as f64 * scaler) as u8,
+                        (b as f64 * scaler) as u8,
+                    )
+                })
+                .collect()
+        };
+        hid_per_key.invalidate_cache();
+        hid_per_key.send_enter_per_key_mode(brightness);
+        hid_per_key.write_per_key_colors(&key_colors);
     }
 
     fn apply_state_sync(
