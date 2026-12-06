@@ -1,6 +1,6 @@
 use crate::notifier::DesktopNotifier;
 use log::{info, warn};
-use omen_types::is_newer_semver;
+use omen_types::{is_channel_update_available, is_newer_semver};
 use serde::{Deserialize, Serialize};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +27,17 @@ pub struct AppUpdateInfo {
 pub struct AutoUpdateService;
 
 impl AutoUpdateService {
+    pub fn resolve_update_channel() -> String {
+        if let Ok(text) = std::fs::read_to_string("/etc/omen-space/build_info.json") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if v["update_channel"].as_str() == Some("canary") {
+                    return "canary".to_string();
+                }
+            }
+        }
+        "stable".to_string()
+    }
+
     pub fn resolve_installed_commit() -> (String, String) {
         if let Ok(text) = std::fs::read_to_string("/etc/omen-space/build_info.json") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -53,6 +64,7 @@ impl AutoUpdateService {
 
     pub async fn check_for_updates() -> AppUpdateInfo {
         let (installed_sha, installed_short) = Self::resolve_installed_commit();
+        let update_channel = Self::resolve_update_channel();
         info!(
             "Omen Space: Checking GitHub for application updates (Current: v{}, commit: {})...",
             CURRENT_VERSION, installed_short
@@ -67,17 +79,12 @@ impl AutoUpdateService {
             release_url,
             download_url,
             metadata_error,
-        ) = fetch_github_update_metadata(&installed_sha).await;
+        ) = fetch_github_update_metadata(&installed_sha, &update_channel).await;
 
         let semver_newer = is_newer_semver(CURRENT_VERSION, &latest_version);
-        let commit_newer = installed_sha != "unknown"
-            && latest_sha != "unknown"
-            && installed_sha != latest_sha
-            && commits_behind > 0;
-
         let error = if metadata_error.is_some() && !semver_newer {
             metadata_error
-        } else if latest_sha == "unknown" {
+        } else if update_channel == "canary" && latest_sha == "unknown" {
             Some("Could not verify the upstream commit. Retry the update check.".to_string())
         } else if installed_sha == "unknown" && !semver_newer {
             Some(
@@ -87,7 +94,14 @@ impl AutoUpdateService {
         } else {
             None
         };
-        let update_available = semver_newer || (error.is_none() && commit_newer);
+        let update_available = error.is_none()
+            && is_channel_update_available(
+                &update_channel,
+                semver_newer,
+                &installed_sha,
+                &latest_sha,
+                commits_behind,
+            );
 
         let status_message = if let Some(error) = &error {
             error.clone()
@@ -143,6 +157,7 @@ impl AutoUpdateService {
     pub async fn apply_update() -> String {
         info!("Starting Omen Space application update...");
         let info = Self::check_for_updates().await;
+        let update_channel = Self::resolve_update_channel();
 
         DesktopNotifier::send_notification_tagged(
             Some("omenspace-app-update"),
@@ -180,12 +195,14 @@ impl AutoUpdateService {
                 .output()
                 .await;
 
+            let channel_arg = format!("--setenv=OMEN_UPDATE_CHANNEL={update_channel}");
             let spawn_res = tokio::process::Command::new("systemd-run")
                 .args([
                     "--unit=omen-space-updater",
                     "--description=OmenSpace Self-Updater",
                     "--collect",
                     "--setenv=OMEN_NONINTERACTIVE=1",
+                    &channel_arg,
                     "/usr/bin/env",
                     "bash",
                     &setup_script,
@@ -211,7 +228,8 @@ impl AutoUpdateService {
         warn!("systemd-run unavailable or failed; spawning detached updater process...");
         let log_file = "/var/log/omen-space-update.log";
         let detached_cmd = format!(
-            "nohup env OMEN_NONINTERACTIVE=1 bash '{}' update --non-interactive > '{}' 2>&1 &",
+            "nohup env OMEN_NONINTERACTIVE=1 OMEN_UPDATE_CHANNEL={} bash '{}' update --non-interactive > '{}' 2>&1 &",
+            update_channel,
             setup_script.replace('\'', "'\\''"),
             log_file
         );
@@ -264,6 +282,7 @@ async fn curl_get(url: &str) -> Option<String> {
 
 async fn fetch_github_update_metadata(
     installed_sha: &str,
+    update_channel: &str,
 ) -> (
     String,
     String,
@@ -317,13 +336,15 @@ async fn fetch_github_update_metadata(
         }
     }
 
-    if let Some(cargo_toml) = cargo_res {
-        for line in cargo_toml.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("version") && trimmed.contains('=') {
-                if let Some(ver) = trimmed.split('"').nth(1) {
-                    if is_newer_semver(&latest_version, ver) {
-                        latest_version = format!("v{}", ver.trim_start_matches('v'));
+    if update_channel == "canary" {
+        if let Some(cargo_toml) = cargo_res {
+            for line in cargo_toml.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("version") && trimmed.contains('=') {
+                    if let Some(ver) = trimmed.split('"').nth(1) {
+                        if is_newer_semver(&latest_version, ver) {
+                            latest_version = format!("v{}", ver.trim_start_matches('v'));
+                        }
                     }
                     break;
                 }
@@ -346,7 +367,11 @@ async fn fetch_github_update_metadata(
     let mut commits_behind = 0u32;
     let mut comparison_error = None;
     let mut commit_changelog = String::new();
-    if installed_sha != "unknown" && latest_sha != "unknown" && installed_sha != latest_sha {
+    if update_channel == "canary"
+        && installed_sha != "unknown"
+        && latest_sha != "unknown"
+        && installed_sha != latest_sha
+    {
         if let Some(Ok(Some((ahead, items)))) = commit_res
             .as_deref()
             .map(|c_json| omen_types::parse_commits_list_ahead(c_json, installed_sha))
@@ -411,10 +436,17 @@ async fn fetch_github_update_metadata(
         "No release notes available.".to_string()
     };
 
-    let download_url = format!(
-        "https://github.com/{}/archive/refs/heads/main.tar.gz",
-        REPO_OWNER_NAME
-    );
+    let download_url = if update_channel == "canary" {
+        format!(
+            "https://github.com/{}/archive/refs/heads/main.tar.gz",
+            REPO_OWNER_NAME
+        )
+    } else {
+        format!(
+            "https://github.com/{}/archive/refs/tags/{}.tar.gz",
+            REPO_OWNER_NAME, latest_version
+        )
+    };
 
     (
         latest_version,

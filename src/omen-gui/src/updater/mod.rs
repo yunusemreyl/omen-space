@@ -51,7 +51,7 @@ pub(crate) fn build_embedded(
     // ── 1. OmenSpace Application Update Group ────────────────
     let app_group = adw::PreferencesGroup::builder().title("OmenSpace").build();
 
-    let (init_ver, _init_sha, init_short) = resolve_installed_build();
+    let (init_ver, _init_sha, init_short, _channel) = resolve_installed_build();
 
     let ver_row = adw::ActionRow::builder()
         .title(i18n::t("current_version"))
