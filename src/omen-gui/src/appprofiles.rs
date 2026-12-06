@@ -349,9 +349,9 @@ async fn reload_profiles(container: &gtk::Box) {
                     }
                     "code" => "text-editor-symbolic",
                     "firefox" => "web-browser-symbolic",
-                    "spotify" => "multimedia-audio-player-symbolic",
+                    "spotify" => "audio-x-generic-symbolic",
                     "blender" => "applications-graphics-symbolic",
-                    _ => "application-x-executable",
+                    _ => "application-x-executable-symbolic",
                 };
 
                 row.add_prefix(

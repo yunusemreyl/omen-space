@@ -52,7 +52,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("ec_delegate", "Lascia fare all'EC"),
     ("ec_delegate_tooltip", "Controllo del BIOS / EC: il software smette di gestire le ventole e le lascia alla curva di fabbrica del controller HP (EC)."),
     ("custom_curve_title", "Curva ventole personalizzata"),
-    ("custom_curve_hint", "Trascina i punti in alto o in basso per cambiare la velocità delle ventole"),
+    ("custom_curve_hint", "Trascina i punti per regolare la velocità delle ventole. Doppio clic per aggiungere un punto, clic destro su un punto per rimuoverlo."),
     ("cpu", "CPU"),
     ("gpu", "GPU"),
     ("apply", "Applica"),

@@ -571,6 +571,44 @@
             "notes": "GitHub #243, #364 — OMEN 16-k0xxx (i7-12700H + RTX 3070 Ti, BIOS F.30). Primax 0461:4F03 keyboard; no light bar (queries 0x0A/0x0B return 0x3)."
         },
         {
+            "product_id": "8A4D",
+            "model_name": "OMEN by HP Gaming Laptop 16-k0001sa (8A4D)",
+            "model_year": 2022,
+            "family": "OMEN16",
+            "supports_fan_control_wmi": true,
+            "supports_fan_control_ec": false,
+            "supports_fan_curves": true,
+            "supports_independent_fan_curves": true,
+            "supports_rpm_readback": true,
+            "fan_zone_count": 2,
+            "max_fan_speed_percent": 100,
+            "min_fan_speed_percent": 0,
+            "supports_performance_modes": true,
+            "performance_modes": [
+                "Default",
+                "Performance",
+                "Cool"
+            ],
+            "allow_decoupled_wmi_thermal_policy_fallback": false,
+            "has_mux_switch": true,
+            "supports_gpu_power_boost": true,
+            "supports_advanced_optimus": false,
+            "has_keyboard_backlight": true,
+            "has_four_zone_rgb": true,
+            "has_per_key_rgb": false,
+            "has_light_bar": false,
+            "supports_undervolt": false,
+            "supports_tcc_offset": true,
+            "supports_power_limits": true,
+            "supports_battery_care": false,
+            "pl1_min_w": 15,
+            "pl1_max_w": 95,
+            "pl2_min_w": 25,
+            "pl2_max_w": 135,
+            "linux_assessment": null,
+            "notes": "Verified in Issue #444 — OMEN by HP Gaming Laptop 16-k0001sa (i7-12700H + RTX 3060, BIOS F.30). Dual-fan WMI RPM/PWM (5800 RPM max), performance profiles, and 4-zone LED-class keyboard RGB confirmed; WMI 0x2b returns error 0x35 (no battery charge limit)."
+        },
+        {
             "product_id": "8A44",
             "model_name": "OMEN 16 (2022) n0xxx AMD",
             "model_year": 2022,
@@ -3998,7 +4036,7 @@
             "pl2_min_w": 45,
             "pl2_max_w": 175,
             "linux_assessment": null,
-            "notes": "Verified in Issue #430 — HyperX OMEN Gaming Laptop 16-ap1xxx (AMD Ryzen 9 8940HX + RTX 5060, BIOS F.03). Dual-fan WMI RPM/PWM (6000 RPM max), GPU MUX (gpu_mux_mode/graphics_mode), and 4-zone RGB via hp-omen-extra confirmed; victus_s_thermal_profile_boards entry enables platform_profile and GPU boost sysfs."
+            "notes": "Verified in Issue #430 — HyperX OMEN Gaming Laptop 16-ap1xxx (AMD Ryzen 9 8940HX + RTX 5060, BIOS F.03). Dual-fan WMI RPM/PWM (6000 RPM max), GPU MUX (gpu_mux_mode/graphics_mode), and victus_s_thermal_profile_boards platform_profile/GPU boost confirmed; keyboard RGB uses USB Microdia 0c45:7d1c (WMI 0x20009 accepts writes without changing physical LEDs, tracked in #430)."
         }
     ],
     "verified_boards": [
@@ -4034,6 +4072,7 @@
         "8A18",
         "8A43",
         "8A4C",
+        "8A4D",
         "8E10",
         "8603",
         "8B9D",

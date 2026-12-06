@@ -709,11 +709,7 @@ pub(crate) fn build_embedded(
     }
     fw_group.add(&dkms_row);
 
-    let icons = [
-        "firmware-motherboard-symbolic",
-        "cpu-symbolic",
-        "video-display-symbolic",
-    ];
+    let icons = ["computer-symbolic", "cpu", "video-display-symbolic"];
     for (i, (device, ver)) in [
         ("HP BIOS", specs.bios_version.as_str()),
         ("HP EC Firmware", specs.ec_version.as_str()),

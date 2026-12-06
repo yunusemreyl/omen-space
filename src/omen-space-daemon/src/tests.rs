@@ -315,6 +315,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn raw_200_playcd_ignored_for_media_devices() {
+        use crate::hotkey_monitor::{resolve_hotkey_for_device, ModState};
+        use omen_types::hotkey::HotkeySpec;
+        let mods = ModState::default();
+        let binding = HotkeySpec::default();
+        assert_eq!(
+            resolve_hotkey_for_device(200, &mods, &binding, true),
+            Some("omen")
+        );
+        assert_eq!(resolve_hotkey_for_device(200, &mods, &binding, false), None);
+        assert_eq!(
+            resolve_hotkey_for_device(148, &mods, &binding, true),
+            Some("omen")
+        );
+        assert_eq!(
+            resolve_hotkey_for_device(148, &mods, &binding, false),
+            Some("omen")
+        );
+    }
+
     // ── Issue #282 — ACPI cooldown throttle logic ─────────────────────────────
 
     #[test]
