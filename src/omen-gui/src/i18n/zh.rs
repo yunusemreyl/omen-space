@@ -52,7 +52,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("ec_delegate", "交由 EC 控制"),
     ("ec_delegate_tooltip", "BIOS / EC 硬件控制：停止软件风扇接管，将风扇控制权交还给 HP 嵌入式控制器（EC）固件曲线。"),
     ("custom_curve_title", "自定义风扇曲线"),
-    ("custom_curve_hint", "上下拖动控制点以调整风扇转速"),
+    ("custom_curve_hint", "拖动控制点以调整风扇转速。双击添加控制点，右键单击控制点将其删除。"),
     ("cpu", "CPU"),
     ("gpu", "GPU"),
     ("apply", "应用"),

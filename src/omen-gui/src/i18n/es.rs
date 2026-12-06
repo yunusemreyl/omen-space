@@ -51,7 +51,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("ec_delegate", "Delegar al EC"),
     ("ec_delegate_tooltip", "Control por hardware BIOS / EC: detiene el control por software y devuelve la gestión de los ventiladores a la curva interna del controlador integrado (EC) de HP."),
     ("custom_curve_title", "Curva de ventilador personalizada"),
-    ("custom_curve_hint", "Arrastra los puntos hacia arriba o abajo para ajustar la velocidad del ventilador"),
+    ("custom_curve_hint", "Arrastra los puntos para ajustar la velocidad del ventilador. Doble clic para añadir un punto, clic derecho sobre un punto para quitarlo."),
     ("cpu", "CPU"),
     ("gpu", "GPU"),
     ("apply", "Aplicar"),

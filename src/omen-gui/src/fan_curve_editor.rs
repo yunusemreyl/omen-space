@@ -3,6 +3,46 @@ use gtk::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Fewest points a curve may keep (a single point cannot describe a curve).
+pub const MIN_CURVE_POINTS: usize = 2;
+/// Most points a curve may hold, so points stay large enough to grab.
+pub const MAX_CURVE_POINTS: usize = 16;
+/// Minimum temperature gap (°C) between neighbouring points.
+const MIN_POINT_GAP_C: f64 = 2.0;
+
+/// Inserts `(temp, speed)` keeping the curve sorted by temperature.
+/// Returns the new index, or `None` when the curve is full or the new point
+/// would sit closer than `MIN_POINT_GAP_C` to an existing one.
+pub fn insert_curve_point(points: &mut Vec<(f64, f64)>, temp: f64, speed: f64) -> Option<usize> {
+    if points.len() >= MAX_CURVE_POINTS {
+        return None;
+    }
+    let temp = temp.clamp(40.0, 100.0).round();
+    let speed = speed.clamp(0.0, 100.0).round();
+    if points.iter().any(|p| (p.0 - temp).abs() < MIN_POINT_GAP_C) {
+        return None;
+    }
+    let idx = points
+        .iter()
+        .position(|p| p.0 > temp)
+        .unwrap_or(points.len());
+    points.insert(idx, (temp, speed));
+    Some(idx)
+}
+
+/// Removes the point at `idx` unless the curve would drop below `MIN_CURVE_POINTS`.
+pub fn remove_curve_point(points: &mut Vec<(f64, f64)>, idx: usize) -> bool {
+    if points.len() <= MIN_CURVE_POINTS || idx >= points.len() {
+        return false;
+    }
+    points.remove(idx);
+    true
+}
+
+fn format_point(p: (f64, f64)) -> String {
+    format!("{:.0} °C → {:.0}%", p.0, p.1)
+}
+
 pub fn show_fan_curve_editor(
     parent: &impl IsA<gtk::Window>,
     preset_name: &str,
@@ -52,6 +92,12 @@ pub fn show_fan_curve_editor(
         .height_request(320)
         .hexpand(false)
         .vexpand(false)
+        .halign(gtk::Align::Center)
+        .build();
+
+    let value_label = gtk::Label::builder()
+        .label(" ")
+        .css_classes(["os-section-desc"])
         .halign(gtk::Align::Center)
         .build();
 
@@ -165,35 +211,89 @@ pub fn show_fan_curve_editor(
     let pts_m = pts.clone();
     let hover_idx = Rc::new(RefCell::new(None));
     let hover_clone = hover_idx.clone();
+    let value_label_m = value_label.clone();
 
     motion.connect_motion(move |_, x, y| {
         let pad = 36.0_f64;
         let aw = da_m.width() as f64 - 2.0 * pad;
         let ah = da_m.height() as f64 - 2.0 * pad;
-        let temp = 40.0 + (x - pad) / aw * 60.0;
-        let speed = 100.0 - (y - pad) / ah * 100.0;
 
+        // Hit-test in pixels so points stay easy to grab and empty space next
+        // to the line stays free for double-click-to-add.
         let mut closest = None;
-        let mut min_dist = 9999.0;
+        let mut min_dist = 12.0 * 12.0;
         for (i, p) in pts_m.borrow().iter().enumerate() {
-            let dx = p.0 - temp;
-            let dy = p.1 - speed;
-            let dist = dx * dx + dy * dy;
-            if dist < 400.0 && dist < min_dist {
+            let px = pad + (p.0 - 40.0) / 60.0 * aw;
+            let py = pad + (1.0 - p.1 / 100.0) * ah;
+            let dist = (px - x).powi(2) + (py - y).powi(2);
+            if dist <= min_dist {
                 min_dist = dist;
                 closest = Some(i);
             }
+        }
+        if let Some(i) = closest {
+            value_label_m.set_label(&format_point(pts_m.borrow()[i]));
         }
         *hover_clone.borrow_mut() = closest;
     });
     da.add_controller(motion);
 
+    // Double-click on an empty spot adds a point there.
+    let add_click = gtk::GestureClick::builder().button(1).build();
+    let pts_a = pts.clone();
+    let da_a = da.clone();
+    let h_a = hover_idx.clone();
+    let value_label_a = value_label.clone();
+    add_click.connect_pressed(move |_, n_press, x, y| {
+        if n_press != 2 || h_a.borrow().is_some() {
+            return;
+        }
+        let pad = 36.0_f64;
+        let aw = da_a.width() as f64 - 2.0 * pad;
+        let ah = da_a.height() as f64 - 2.0 * pad;
+        let temp = 40.0 + (x - pad) / aw * 60.0;
+        let speed = 100.0 - (y - pad) / ah * 100.0;
+        let mut p = pts_a.borrow_mut();
+        if let Some(i) = insert_curve_point(&mut p, temp, speed) {
+            *h_a.borrow_mut() = Some(i);
+            value_label_a.set_label(&format_point(p[i]));
+            da_a.queue_draw();
+        }
+    });
+    da.add_controller(add_click);
+
+    // Right-click on a point removes it.
+    let remove_click = gtk::GestureClick::builder().button(3).build();
+    let pts_r = pts.clone();
+    let da_r = da.clone();
+    let h_r = hover_idx.clone();
+    let value_label_r = value_label.clone();
+    remove_click.connect_pressed(move |_, _, _, _| {
+        let Some(idx) = *h_r.borrow() else {
+            return;
+        };
+        if remove_curve_point(&mut pts_r.borrow_mut(), idx) {
+            value_label_r.set_label(" ");
+            da_r.queue_draw();
+        }
+        *h_r.borrow_mut() = None;
+    });
+    da.add_controller(remove_click);
+
     let drag = gtk::GestureDrag::new();
     let pts_d = pts.clone();
     let da_d = da.clone();
     let h_d = hover_idx.clone();
+    let value_label_d = value_label.clone();
+    // Lock the grabbed point for the whole drag, so passing near a neighbour
+    // does not switch which point moves.
+    let dragged: Rc<std::cell::Cell<Option<usize>>> = Rc::new(std::cell::Cell::new(None));
+    let dragged_b = dragged.clone();
+    drag.connect_drag_begin(move |_, _, _| dragged_b.set(*h_d.borrow()));
+    let dragged_e = dragged.clone();
+    drag.connect_drag_end(move |_, _, _| dragged_e.set(None));
     drag.connect_drag_update(move |gesture, offset_x, offset_y| {
-        if let Some(idx) = *h_d.borrow() {
+        if let Some(idx) = dragged.get() {
             if let Some((start_x, start_y)) = gesture.start_point() {
                 let x = start_x + offset_x;
                 let y = start_y + offset_y;
@@ -212,7 +312,8 @@ pub fn show_fan_curve_editor(
                     temp = p[idx + 1].0 - 1.0;
                 }
 
-                p[idx] = (temp, speed);
+                p[idx] = (temp.round(), speed.round());
+                value_label_d.set_label(&format_point(p[idx]));
                 da_d.queue_draw();
             }
         }
@@ -220,6 +321,7 @@ pub fn show_fan_curve_editor(
     da.add_controller(drag);
 
     vbox.append(&da);
+    vbox.append(&value_label);
 
     let hbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -254,4 +356,36 @@ pub fn show_fan_curve_editor(
 
     dialog.set_child(Some(&vbox));
     dialog.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_keeps_curve_sorted_and_respects_gap_and_limit() {
+        let mut pts = vec![(40.0, 0.0), (60.0, 50.0), (90.0, 100.0)];
+        assert_eq!(insert_curve_point(&mut pts, 74.6, 70.2), Some(2));
+        assert_eq!(
+            pts,
+            vec![(40.0, 0.0), (60.0, 50.0), (75.0, 70.0), (90.0, 100.0)]
+        );
+        assert_eq!(insert_curve_point(&mut pts, 76.0, 10.0), None);
+        assert_eq!(insert_curve_point(&mut pts, 120.0, 150.0), Some(4));
+        assert_eq!(pts.last(), Some(&(100.0, 100.0)));
+
+        let mut full: Vec<(f64, f64)> = (0..MAX_CURVE_POINTS)
+            .map(|i| (40.0 + 3.0 * i as f64, 5.0 * i as f64))
+            .collect();
+        assert_eq!(insert_curve_point(&mut full, 99.0, 99.0), None);
+    }
+
+    #[test]
+    fn remove_keeps_minimum_points() {
+        let mut pts = vec![(40.0, 0.0), (60.0, 50.0), (90.0, 100.0)];
+        assert!(remove_curve_point(&mut pts, 1));
+        assert_eq!(pts, vec![(40.0, 0.0), (90.0, 100.0)]);
+        assert!(!remove_curve_point(&mut pts, 0));
+        assert!(!remove_curve_point(&mut pts, 5));
+    }
 }

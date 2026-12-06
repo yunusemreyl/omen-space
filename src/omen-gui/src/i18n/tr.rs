@@ -52,7 +52,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("ec_delegate", "EC'ye Devret"),
     ("ec_delegate_tooltip", "BIOS / EC Donanım Kontrolü: Yazılımsal fan hızı müdahalesini durdurur ve fan kontrolünü doğrudan HP gömülü kontrolcüsünün (EC) kendi donanım eğrisine bırakır."),
     ("custom_curve_title", "Özel Fan Eğrisi"),
-    ("custom_curve_hint", "Noktaları yukarı/aşağı sürükleyerek fan hızını ayarlayın"),
+    ("custom_curve_hint", "Fan hızını ayarlamak için noktaları sürükleyin. Nokta eklemek için çift tıklayın, silmek için noktaya sağ tıklayın."),
     ("cpu", "CPU"),
     ("gpu", "GPU"),
     ("apply", "Uygula"),
