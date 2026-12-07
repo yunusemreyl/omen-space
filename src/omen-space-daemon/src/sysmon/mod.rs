@@ -2,6 +2,7 @@ pub mod battery;
 pub mod drives;
 pub mod gpu;
 pub mod interface;
+pub mod network;
 pub mod sensors;
 pub mod stats;
 pub mod utils;

@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Network monitor, latency and graphs (`#458`, step 1 of 5):** a new **Network** panel on the Monitoring page (TR/EN/ES/IT/ZH) lists the physical network adapters (Ethernet / Wi-Fi, connected or not, link speed, Wi-Fi signal in dBm, which one carries the default route) with live download / upload rates, plus latency to the **default gateway** and to the **internet** (`1.1.1.1`): last reply, average, jitter and packet loss over the last 15 pings, with **history charts** for throughput (all connected adapters) and internet latency over the last 3 minutes, lost pings marked. Also in `omen-cli system network [--seconds N]`. The daemon adds a `network` block to its telemetry (`NetworkTelemetry`), read from `/sys/class/net` and `/proc/net`; virtual links (loopback, bridges, veth, Docker) are left out. Pings use an unprivileged ICMP socket and **only run on demand**: clients call the new `SysMon.WatchNetwork` (the GUI every 10 s while the Monitoring page is on screen) and the daemon stops 30 s after the last call, so it never pings in the background.
+
 ## [2.7.0] - 2026-12-07
 
 ### Added

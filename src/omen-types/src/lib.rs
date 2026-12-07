@@ -68,6 +68,81 @@ pub struct SystemStats {
     /// or when no system battery is present. `#[serde(default)]` preserves wire compatibility.
     #[serde(default)]
     pub battery: Option<BatteryTelemetry>,
+    /// Physical network adapters and latency. `None` from daemons that predate it.
+    #[serde(default)]
+    pub network: Option<NetworkTelemetry>,
+}
+
+/// Network adapters and latency, sampled with the rest of the telemetry.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkTelemetry {
+    /// Physical adapters only (no loopback, bridges, veth or other virtual links).
+    pub adapters: Vec<NetAdapter>,
+    /// Round-trip time to the default gateway. `None` while no client is watching
+    /// (pings only run on demand, see `SysMon.WatchNetwork`) or without a gateway.
+    pub gateway: Option<PingStats>,
+    /// Round-trip time to a public host, i.e. latency to the internet.
+    pub internet: Option<PingStats>,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetKind {
+    Ethernet,
+    Wifi,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetAdapter {
+    pub name: String,
+    pub kind: NetKind,
+    /// Link is up and has a carrier.
+    pub connected: bool,
+    /// Negotiated link speed, when the driver reports it (Ethernet).
+    pub speed_mbps: Option<u32>,
+    /// Wi-Fi signal level in dBm, when available.
+    pub signal_dbm: Option<i32>,
+    /// Carries the default route.
+    pub default_route: bool,
+    /// Receive / transmit rate in bytes per second since the previous sample.
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PingStats {
+    /// Address that was pinged.
+    pub target: String,
+    /// Last round-trip time; `None` if the last ping got no reply.
+    pub last_ms: Option<f64>,
+    /// Average and jitter (mean absolute difference between consecutive replies)
+    /// over the recent window; `None` without replies.
+    pub avg_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+    /// Share of pings in the window that got no reply, 0-100.
+    pub loss_pct: f64,
+    /// Number of pings in the window.
+    pub samples: u32,
+}
+
+/// `1536.0` → `1.5 KB/s` (powers of 1024, like most network monitors).
+pub fn format_rate(bytes_per_sec: f64) -> String {
+    let b = bytes_per_sec.max(0.0);
+    if b < 1024.0 {
+        format!("{:.0} B/s", b)
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.1} KB/s", b / 1024.0)
+    } else if b < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} MB/s", b / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB/s", b / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +321,8 @@ pub trait SysMon {
     async fn get_hardware_specs(&self) -> zbus::Result<String>;
     async fn generate_diagnostic_report(&self) -> zbus::Result<String>;
     async fn generate_rgb_issue(&self) -> zbus::Result<String>;
+    /// Keep latency sampling running for a while (pings only run on demand).
+    async fn watch_network(&self) -> zbus::Result<()>;
 
     #[zbus(signal)]
     fn telemetry_updated(&self, json_stats: &str) -> zbus::Result<()>;

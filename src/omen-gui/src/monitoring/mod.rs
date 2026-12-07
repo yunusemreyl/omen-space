@@ -1,6 +1,8 @@
 mod charts;
 mod drives_ui;
+mod net_chart;
 
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 use omen_types::{GpuSampleState, HardwareSpecs, SystemStats};
@@ -750,6 +752,191 @@ fn make_kv_row(key: &str, initial: &str) -> (gtk::Box, gtk::Label) {
     (row, val)
 }
 
+struct NetPanel {
+    panel: gtk::Box,
+    history: net_chart::NetHistory,
+    throughput_chart: gtk::DrawingArea,
+    latency_chart: gtk::DrawingArea,
+    adapters: gtk::Box,
+    gateway_val: gtk::Label,
+    internet_key: gtk::Label,
+    internet_val: gtk::Label,
+    gateway_key: gtk::Label,
+}
+
+fn build_network_panel() -> NetPanel {
+    let panel = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["os-panel"])
+        .build();
+    let hdr = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    hdr.append(
+        &gtk::Image::builder()
+            .icon_name("network-wired-symbolic")
+            .pixel_size(17)
+            .build(),
+    );
+    hdr.append(
+        &gtk::Label::builder()
+            .label(i18n::t("mon_network"))
+            .css_classes(["os-panel-title"])
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .build(),
+    );
+    panel.append(&hdr);
+
+    let adapters = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .build();
+    panel.append(&adapters);
+    panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+    let (r_gw, gateway_val) = make_kv_row(i18n::t("net_gateway"), "──");
+    let (r_inet, internet_val) = make_kv_row(i18n::t("net_internet"), "──");
+    // make_kv_row's first child is the key label; keep it to show the address.
+    let key_of = |row: &gtk::Box| {
+        row.first_child()
+            .and_then(|w| w.downcast::<gtk::Label>().ok())
+            .unwrap_or_default()
+    };
+    let gateway_key = key_of(&r_gw);
+    let internet_key = key_of(&r_inet);
+    panel.append(&r_gw);
+    panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    panel.append(&r_inet);
+
+    // History charts: throughput (all connected adapters) and internet latency.
+    let history = net_chart::new_history();
+    let throughput_chart = net_chart::build_throughput_chart(history.clone());
+    throughput_chart.set_tooltip_text(Some(i18n::t("net_chart_throughput_tip")));
+    let latency_chart = net_chart::build_latency_chart(history.clone());
+    latency_chart.set_tooltip_text(Some(i18n::t("net_chart_latency_tip")));
+    let charts = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(14)
+        .homogeneous(true)
+        .margin_top(4)
+        .build();
+    charts.append(&throughput_chart);
+    charts.append(&latency_chart);
+    panel.append(&charts);
+
+    NetPanel {
+        panel,
+        history,
+        throughput_chart,
+        latency_chart,
+        adapters,
+        gateway_val,
+        gateway_key,
+        internet_val,
+        internet_key,
+    }
+}
+
+/// "12.3 ms · avg 11.8 · jitter 0.9 · 0% loss"
+fn format_ping(p: &omen_types::PingStats) -> String {
+    let last = match p.last_ms {
+        Some(ms) => format!("{:.1} ms", ms),
+        None => i18n::t("net_no_reply").to_string(),
+    };
+    let mut parts = vec![last];
+    if let Some(avg) = p.avg_ms {
+        parts.push(format!("{} {:.1}", i18n::t("net_avg"), avg));
+    }
+    if let Some(j) = p.jitter_ms {
+        parts.push(format!("{} {:.1}", i18n::t("net_jitter"), j));
+    }
+    parts.push(format!("{:.0}% {}", p.loss_pct, i18n::t("net_loss")));
+    parts.join(" · ")
+}
+
+fn update_network_panel(net: &NetPanel, data: Option<&omen_types::NetworkTelemetry>) {
+    let Some(data) = data else {
+        net.panel.set_visible(false);
+        return;
+    };
+    net.panel.set_visible(true);
+    net_chart::push(
+        &net.history,
+        net_chart::sample_from(data),
+        &[&net.throughput_chart, &net.latency_chart],
+    );
+
+    while let Some(child) = net.adapters.first_child() {
+        net.adapters.remove(&child);
+    }
+    if data.adapters.is_empty() {
+        let (row, _) = make_kv_row(i18n::t("net_no_adapters"), "");
+        net.adapters.append(&row);
+    }
+    for (i, a) in data.adapters.iter().enumerate() {
+        if i > 0 {
+            net.adapters
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let kind = match a.kind {
+            omen_types::NetKind::Ethernet => i18n::t("net_ethernet"),
+            omen_types::NetKind::Wifi => i18n::t("net_wifi"),
+            omen_types::NetKind::Other => i18n::t("net_other"),
+        };
+        let mut key = format!("{} · {}", a.name, kind);
+        if a.default_route {
+            key.push_str(" ★");
+        }
+        let value = if !a.connected {
+            i18n::t("net_disconnected").to_string()
+        } else {
+            let mut v = format!(
+                "↓ {}  ↑ {}",
+                omen_types::format_rate(a.rx_bps),
+                omen_types::format_rate(a.tx_bps)
+            );
+            if let Some(s) = a.speed_mbps {
+                v.push_str(&format!(" · {} Mb/s", s));
+            }
+            if let Some(dbm) = a.signal_dbm {
+                v.push_str(&format!(" · {} dBm", dbm));
+            }
+            v
+        };
+        let (row, _) = make_kv_row(&key, &value);
+        if a.default_route {
+            row.set_tooltip_text(Some(i18n::t("net_default_route")));
+        }
+        net.adapters.append(&row);
+    }
+
+    match &data.gateway {
+        Some(p) => {
+            net.gateway_key
+                .set_label(&format!("{} ({})", i18n::t("net_gateway"), p.target));
+            net.gateway_val.set_label(&format_ping(p));
+        }
+        None => {
+            net.gateway_key.set_label(i18n::t("net_gateway"));
+            net.gateway_val.set_label(i18n::t("net_measuring"));
+        }
+    }
+    match &data.internet {
+        Some(p) => {
+            net.internet_key
+                .set_label(&format!("{} ({})", i18n::t("net_internet"), p.target));
+            net.internet_val.set_label(&format_ping(p));
+        }
+        None => {
+            net.internet_key.set_label(i18n::t("net_internet"));
+            net.internet_val.set_label(i18n::t("net_measuring"));
+        }
+    }
+}
+
 /// Complete, redesigned System Monitor page.
 pub fn build_monitor_page() -> gtk::Box {
     let page = gtk::Box::builder()
@@ -1047,6 +1234,27 @@ pub fn build_monitor_page() -> gtk::Box {
     lower_row.append(&bat_panel);
     page.append(&lower_row);
 
+    // ── Network: adapters + latency ───────────────────────────────────────────
+    let net = build_network_panel();
+    page.append(&net.panel);
+    {
+        // Pings only run while a client asks for them: renew every 10 s while
+        // this page is on screen (the daemon stops 30 s after the last call).
+        let page_w = page.downgrade();
+        let tick = move || {
+            if page_w.upgrade().is_some_and(|p| p.is_mapped()) {
+                crate::daemon_client::watch_network();
+            }
+        };
+        tick();
+        glib::timeout_add_seconds_local(10, move || {
+            tick();
+            glib::ControlFlow::Continue
+        });
+        let page_m = page.clone();
+        page_m.connect_map(|_| crate::daemon_client::watch_network());
+    }
+
     // ── Quiet Hardware & Firmware Metadata Strip ──────────────────────────────
     let mut meta_items: Vec<(&str, String)> = Vec::new();
     if !specs.os_spec.is_empty() && specs.os_spec != "Linux" {
@@ -1263,6 +1471,8 @@ pub fn build_monitor_page() -> gtk::Box {
 
         // Drives
         update_drive_rows(&drive_rows, legacy, &stats);
+
+        update_network_panel(&net, stats.network.as_ref());
 
         // Battery panel
         if let Some(ref bat) = stats.battery {

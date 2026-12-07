@@ -36,6 +36,12 @@ pub enum SystemCommand {
     },
     /// Show live battery charge, health, and status
     Battery,
+    /// Show network adapters (throughput, link) and latency to the gateway and internet
+    Network {
+        /// Seconds to sample before printing (latency pings start on request)
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+    },
     /// Run WMI hardware diagnostics suite
     Diagnostics,
     /// Generate a hardware triage bundle for bug reports
@@ -113,6 +119,7 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
             let res = proxy.set_battery_bypass(enabled).await?;
             println!("Response: {}", res);
         }
+        SystemCommand::Network { seconds } => network(conn, *seconds).await?,
         SystemCommand::Battery => {
             let sysmon = omen_types::SysMonProxy::new(conn).await?;
             let diag_str = sysmon.get_diagnostics().await?;
@@ -410,5 +417,138 @@ mod battery_time_tests {
         );
         // Older daemons send neither field.
         assert_eq!(battery_time_text(&json!({"charge_pct": 50})), None);
+    }
+}
+
+/// `omen-cli system network`: start latency sampling, wait, then print the
+/// daemon's network telemetry.
+async fn network(conn: &zbus::Connection, seconds: u64) -> anyhow::Result<()> {
+    let sysmon = omen_types::SysMonProxy::new(conn).await?;
+    if sysmon.watch_network().await.is_err() {
+        println!("(this daemon does not support network telemetry yet; update OMEN Space)");
+        return Ok(());
+    }
+    // Prime the throughput counters, then sample after the wait.
+    let _ = sysmon.get_diagnostics().await;
+    let secs = seconds.clamp(2, 60);
+    println!("Sampling for {} s...", secs);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    let stats: omen_types::SystemStats =
+        serde_json::from_str(&sysmon.get_diagnostics().await?).unwrap_or_default();
+    let Some(net) = stats.network else {
+        println!("(this daemon does not report network telemetry yet; update OMEN Space)");
+        return Ok(());
+    };
+    print!("{}", network_report(&net));
+    Ok(())
+}
+
+pub(crate) fn network_report(net: &omen_types::NetworkTelemetry) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("\x1b[1;36m=== Network ===\x1b[0m\n");
+    if net.adapters.is_empty() {
+        out.push_str("  No network adapters found\n");
+    }
+    for a in &net.adapters {
+        let kind = match a.kind {
+            omen_types::NetKind::Ethernet => "Ethernet",
+            omen_types::NetKind::Wifi => "Wi-Fi",
+            omen_types::NetKind::Other => "Other",
+        };
+        let _ = write!(
+            out,
+            "  \x1b[1m{}\x1b[0m ({}{}): ",
+            a.name,
+            kind,
+            if a.default_route {
+                ", default route"
+            } else {
+                ""
+            }
+        );
+        if !a.connected {
+            out.push_str("disconnected\n");
+            continue;
+        }
+        let _ = write!(
+            out,
+            "down {}  up {}",
+            omen_types::format_rate(a.rx_bps),
+            omen_types::format_rate(a.tx_bps)
+        );
+        if let Some(s) = a.speed_mbps {
+            let _ = write!(out, "  link {} Mb/s", s);
+        }
+        if let Some(d) = a.signal_dbm {
+            let _ = write!(out, "  signal {} dBm", d);
+        }
+        out.push('\n');
+    }
+    for (label, p) in [("Gateway", &net.gateway), ("Internet", &net.internet)] {
+        match p {
+            Some(p) => {
+                let last = p
+                    .last_ms
+                    .map(|m| format!("{:.1} ms", m))
+                    .unwrap_or_else(|| "no reply".into());
+                let _ = write!(out, "  \x1b[1m{}\x1b[0m ({}): {}", label, p.target, last);
+                if let Some(a) = p.avg_ms {
+                    let _ = write!(out, ", avg {:.1} ms", a);
+                }
+                if let Some(j) = p.jitter_ms {
+                    let _ = write!(out, ", jitter {:.1} ms", j);
+                }
+                let _ = writeln!(out, ", {:.0}% loss over {} pings", p.loss_pct, p.samples);
+            }
+            None => {
+                let _ = writeln!(out, "  \x1b[1m{}\x1b[0m: no data", label);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod network_report_tests {
+    use super::network_report;
+    use omen_types::{NetAdapter, NetKind, NetworkTelemetry, PingStats};
+
+    #[test]
+    fn report_lists_adapters_and_latency() {
+        let net = NetworkTelemetry {
+            adapters: vec![
+                NetAdapter {
+                    name: "eno1".into(),
+                    kind: NetKind::Ethernet,
+                    connected: true,
+                    speed_mbps: Some(1000),
+                    default_route: true,
+                    rx_bps: 2048.0,
+                    tx_bps: 100.0,
+                    ..Default::default()
+                },
+                NetAdapter {
+                    name: "wlan0".into(),
+                    kind: NetKind::Wifi,
+                    ..Default::default()
+                },
+            ],
+            gateway: Some(PingStats {
+                target: "192.168.1.1".into(),
+                last_ms: Some(0.6),
+                avg_ms: Some(0.7),
+                jitter_ms: Some(0.1),
+                loss_pct: 0.0,
+                samples: 3,
+            }),
+            internet: None,
+        };
+        let r = network_report(&net);
+        assert!(r.contains("(Ethernet, default route): down 2.0 KB/s  up 100 B/s  link 1000 Mb/s"));
+        assert!(r.contains("wlan0\x1b[0m (Wi-Fi): disconnected"));
+        assert!(
+            r.contains("(192.168.1.1): 0.6 ms, avg 0.7 ms, jitter 0.1 ms, 0% loss over 3 pings")
+        );
+        assert!(r.contains("Internet\x1b[0m: no data"));
     }
 }
