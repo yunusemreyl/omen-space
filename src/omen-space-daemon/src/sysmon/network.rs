@@ -41,6 +41,14 @@ fn read_u64(p: &Path) -> Option<u64> {
     read_trim(p)?.parse().ok()
 }
 
+/// Kind of a physical adapter by name; `None` for virtual links (VPN, bridge…).
+pub fn adapter_kind(dev: &str) -> Option<NetKind> {
+    physical_adapters(Path::new("/sys"))
+        .into_iter()
+        .find(|a| a.0 == dev)
+        .map(|a| a.1)
+}
+
 /// Physical adapters under `<sys>/class/net`: those backed by a device
 /// (`device` link), which leaves out loopback, bridges, veth, Docker, VPN tun.
 fn physical_adapters(sys: &Path) -> Vec<(String, NetKind, bool, Option<u32>)> {

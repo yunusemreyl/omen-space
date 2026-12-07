@@ -163,6 +163,47 @@ pub(super) fn build() -> gtk::Box {
         .build();
     section.append(&g_status);
 
+    // ── Dual Force (step 5) ──────────────────────────────────────────────
+    section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let d_head = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let d_title = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .build();
+    d_title.append(
+        &gtk::Label::builder()
+            .label(i18n::t("net_dual_title"))
+            .css_classes(["os-mon-key"])
+            .halign(gtk::Align::Start)
+            .build(),
+    );
+    d_title.append(
+        &gtk::Label::builder()
+            .label(i18n::t("net_dual_desc"))
+            .css_classes(["os-panel-sub"])
+            .halign(gtk::Align::Start)
+            .wrap(true)
+            .max_width_chars(80)
+            .xalign(0.0)
+            .build(),
+    );
+    d_head.append(&d_title);
+    let d_switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    d_head.append(&d_switch);
+    section.append(&d_head);
+    let d_status = gtk::Label::builder()
+        .label("")
+        .css_classes(["os-mon-kv-val"])
+        .halign(gtk::Align::Start)
+        .wrap(true)
+        .max_width_chars(80)
+        .xalign(0.0)
+        .build();
+    section.append(&d_status);
+
     // Ignore switch notifications caused by loading the current state.
     let loading = std::rc::Rc::new(std::cell::Cell::new(true));
 
@@ -176,6 +217,7 @@ pub(super) fn build() -> gtk::Box {
             g_switch.clone(),
             g_status.clone(),
         );
+        let (d_switch, d_status) = (d_switch.clone(), d_status.clone());
         move |res: Result<omen_types::ShapingStatus, String>| {
             loading.set(true);
             match res {
@@ -186,6 +228,8 @@ pub(super) fn build() -> gtk::Box {
                     status.set_label(&status_text(&st));
                     g_switch.set_active(st.game_priority);
                     g_status.set_label(&game_status_text(&st));
+                    d_switch.set_active(st.dual_force);
+                    d_status.set_label(&dual_status_text(&st));
                 }
                 Err(e) => status.set_label(&format!("{}: {}", i18n::t("net_lag_error"), e)),
             }
@@ -246,6 +290,20 @@ pub(super) fn build() -> gtk::Box {
         });
     }
     {
+        let (show, loading) = (show.clone(), loading.clone());
+        d_switch.connect_active_notify(move |sw| {
+            if loading.get() {
+                return;
+            }
+            let en = sw.is_active();
+            debug_log(&format!("dual force -> {}", en));
+            let show = show.clone();
+            glib::spawn_future_local(async move {
+                show(on_runtime(crate::daemon_client::set_dual_force_async(en)).await);
+            });
+        });
+    }
+    {
         let show = show.clone();
         g_switch.connect_active_notify(move |sw| {
             if loading.get() {
@@ -289,6 +347,21 @@ fn game_status_text(st: &omen_types::ShapingStatus) -> String {
         s.push_str(i18n::t("net_game_needs_lag"));
     }
     s
+}
+
+fn dual_status_text(st: &omen_types::ShapingStatus) -> String {
+    if !st.dual_force {
+        return i18n::t("net_lag_off").to_string();
+    }
+    if let Some(ref e) = st.dual_error {
+        return format!("{}: {}", i18n::t("net_lag_error"), e);
+    }
+    match (st.dual_wired.as_deref(), st.dual_wireless.as_deref()) {
+        (Some(w), Some(wl)) if st.dual_active => i18n::t("net_dual_active")
+            .replace("{wired}", w)
+            .replace("{wifi}", wl),
+        _ => i18n::t("net_lag_off").to_string(),
+    }
 }
 
 /// Timing log for the lag-reduction controls, on stderr when
