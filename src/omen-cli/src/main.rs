@@ -39,8 +39,9 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: commands::system::SystemCommand,
     },
-    /// Start a game with network priority (Steam launch option:
-    /// `omen-cli game-run %command%`). Needs "Prioritise games" turned on.
+    /// Start a non-Steam game with network priority (Heroic wrapper / Lutris
+    /// command prefix: `omen-cli game-run`); Steam games are recognised without
+    /// it. Needs "Prioritise games" turned on.
     GameRun {
         /// The game command and its arguments
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]

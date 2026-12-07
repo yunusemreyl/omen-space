@@ -1,9 +1,13 @@
 //! Game traffic priority (#458, step 3).
 //!
-//! Games started with `omen-cli game-run <command>` (e.g. the Steam launch
-//! option `omen-cli game-run %command%`) run in their own systemd scope under a
-//! fixed user slice, `omen_games.slice`. While a game runs, that slice exists in
-//! the cgroup tree, and this module keeps an `nftables` table that marks the
+//! Games are recognised by their cgroup, so no process scanning is needed:
+//! - **Steam games, automatically:** the Steam client starts every game in a
+//!   systemd scope of its own named after the app ID,
+//!   `app.slice/app-steam-app<AppID>-<pid>.scope`;
+//! - **any other game** started with `omen-cli game-run <command>` runs in its
+//!   own scope under a fixed user slice, `omen_games.slice`.
+//!
+//! While such a game runs, this module keeps an `nftables` table that marks the
 //! game's packets:
 //!
 //! - outgoing packets get DSCP CS4, which CAKE's `diffserv4` (step 2) puts in
@@ -63,36 +67,75 @@ pub fn find_game_slices(cgroup_root: &Path) -> Vec<GameSlice> {
             if !m_name.starts_with("user@") || !m_name.ends_with(".service") {
                 continue;
             }
-            let slice: PathBuf = m.path().join(SLICE_NAME);
-            let Ok(meta) = std::fs::metadata(&slice) else {
-                continue;
+            let mut push = |dir: PathBuf, rel: String| {
+                if let Ok(meta) = std::fs::metadata(&dir) {
+                    if meta.is_dir() {
+                        out.push(GameSlice {
+                            level: rel.split('/').count(),
+                            path: rel,
+                            inode: meta.ino(),
+                        });
+                    }
+                }
             };
-            if !meta.is_dir() {
-                continue;
+            let base = format!("user.slice/{}/{}", us_name, m_name);
+            push(
+                m.path().join(SLICE_NAME),
+                format!("{}/{}", base, SLICE_NAME),
+            );
+            // Steam games: one scope per running game in the app slice.
+            if let Ok(apps) = std::fs::read_dir(m.path().join("app.slice")) {
+                for a in apps.flatten() {
+                    let name = a.file_name().to_string_lossy().to_string();
+                    if is_steam_game_unit(&name) {
+                        push(a.path(), format!("{}/app.slice/{}", base, name));
+                    }
+                }
             }
-            let rel = format!("user.slice/{}/{}/{}", us_name, m_name, SLICE_NAME);
-            out.push(GameSlice {
-                level: rel.split('/').count(),
-                path: rel,
-                inode: meta.ino(),
-            });
         }
     }
     out.sort();
     out
 }
 
-/// Running games: scopes (`*.scope` directories) inside the given slices.
+/// Whether a unit in `app.slice` is a game the Steam client started:
+/// `app-steam-app<AppID>-<pid>.scope` (the Steam client itself is
+/// `app-steam@<id>.service`).
+pub fn is_steam_game_unit(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("app-steam-app")
+        .and_then(|r| r.strip_suffix(".scope"))
+    else {
+        return false;
+    };
+    let mut parts = rest.splitn(2, '-');
+    let digits =
+        |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    digits(parts.next()) && digits(parts.next())
+}
+
+/// Running games: each Steam game scope, plus the scopes (`*.scope`
+/// directories) inside `omen_games.slice`, which systemd may keep while empty.
 pub fn count_game_scopes(cgroup_root: &Path, slices: &[GameSlice]) -> u32 {
     slices
         .iter()
-        .filter_map(|sl| std::fs::read_dir(cgroup_root.join(&sl.path)).ok())
-        .flat_map(|d| d.flatten())
-        .filter(|e| {
-            e.file_name().to_string_lossy().ends_with(".scope")
-                && e.file_type().is_ok_and(|t| t.is_dir())
+        .map(|sl| {
+            let dir = cgroup_root.join(&sl.path);
+            if !sl.path.ends_with(SLICE_NAME) {
+                return dir.is_dir() as u32;
+            }
+            std::fs::read_dir(dir)
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| {
+                            e.file_name().to_string_lossy().ends_with(".scope")
+                                && e.file_type().is_ok_and(|t| t.is_dir())
+                        })
+                        .count() as u32
+                })
+                .unwrap_or(0)
         })
-        .count() as u32
+        .sum()
 }
 
 /// The complete `nft -f` input that (re)creates OMEN Space's table with one
@@ -191,6 +234,34 @@ mod tests {
             "user.slice/user-1000.slice/user@1000.service/omen_games.slice"
         );
         assert_eq!(found[0].level, 4);
+
+        // A Steam game: found and counted without the wrapper; the Steam
+        // client's own unit is not a game.
+        std::fs::create_dir_all(mgr.join("app.slice/app-steam-app9900-212190.scope")).unwrap();
+        std::fs::create_dir_all(mgr.join("app.slice/app-steam@4f67f463.service")).unwrap();
+        let found = find_game_slices(&root);
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().any(|g| g.path
+            == "user.slice/user-1000.slice/user@1000.service/app.slice/app-steam-app9900-212190.scope"
+            && g.level == 5));
+        assert_eq!(
+            count_game_scopes(&root, &found),
+            2,
+            "Steam game + wrapped game"
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recognises_steam_game_scopes_only() {
+        assert!(is_steam_game_unit("app-steam-app9900-212190.scope"));
+        assert!(is_steam_game_unit("app-steam-app1174180-5.scope"));
+        assert!(!is_steam_game_unit(
+            "app-steam@4f67f4632d594d05b3c4b5efd9bae5fa.service"
+        ));
+        assert!(!is_steam_game_unit("app-steam-app9900-212190.service"));
+        assert!(!is_steam_game_unit("app-steam-appx-1.scope"));
+        assert!(!is_steam_game_unit("app-steam-app9900.scope"));
+        assert!(!is_steam_game_unit("app-org.chromium.Chromium-2814.scope"));
     }
 }
