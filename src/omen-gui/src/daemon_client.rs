@@ -303,6 +303,19 @@ pub async fn set_game_priority_async(enabled: bool) -> Result<omen_types::Shapin
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
+/// Dual Force: enable / disable, returns the new status.
+pub async fn set_dual_force_async(enabled: bool) -> Result<omen_types::ShapingStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_dual_force(enabled)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Per-app usage & limits: enable / disable, returns the new status.
 pub async fn set_app_monitor_async(enabled: bool) -> Result<omen_types::ShapingStatus, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;

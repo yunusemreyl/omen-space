@@ -50,6 +50,8 @@ pub struct ShapingConfig {
     pub app_monitor: bool,
     /// Per-app caps (kbit/s); kept while the app is not running.
     pub app_limits: Vec<crate::netapps::AppLimit>,
+    /// Dual Force (step 5): games over Ethernet, everything else over Wi-Fi.
+    pub dual_force: bool,
 }
 
 impl ShapingConfig {
@@ -324,6 +326,13 @@ pub struct ShapingStatus {
     pub games_running: u32,
     pub game_error: Option<String>,
     pub app_monitor: bool,
+    pub dual_force: bool,
+    /// Dual Force is routing right now: games via `dual_wired`, the rest via
+    /// `dual_wireless`.
+    pub dual_active: bool,
+    pub dual_wired: Option<String>,
+    pub dual_wireless: Option<String>,
+    pub dual_error: Option<String>,
 }
 
 pub struct Shaper {
@@ -343,6 +352,13 @@ pub struct Shaper {
     loaded_limits: Vec<crate::netapps::AppLimit>,
     app_prev: HashMap<(u32, bool), (std::time::Instant, u64)>,
     app_usage: Vec<omen_types::AppUsage>,
+    /// Dual Force (step 5): the adapter pair routed right now, and the wired
+    /// device the loaded nftables table was built for.
+    dual: Option<crate::netdual::DualPair>,
+    dual_error: Option<String>,
+    loaded_dual_dev: Option<String>,
+    /// Whether the loaded table marks games for priority (step 3).
+    loaded_prio: bool,
 }
 
 impl Shaper {
@@ -361,13 +377,110 @@ impl Shaper {
             loaded_limits: Vec::new(),
             app_prev: HashMap::new(),
             app_usage: Vec::new(),
+            dual: None,
+            dual_error: None,
+            loaded_dual_dev: None,
+            loaded_prio: false,
         }
+    }
+
+    /// Keep Dual Force's routing rules in line with the config and the
+    /// connected adapters. Removing them when a link drops is not urgent: the
+    /// kernel already drops that link's routes from our tables, so lookups
+    /// fall through to the normal routing.
+    pub fn reconcile_dual(&mut self) {
+        use crate::netdual;
+        if !self.config.dual_force {
+            if self.dual.is_some() {
+                self.remove_dual();
+            }
+            self.dual_error = None;
+            return;
+        }
+        let routes = self
+            .runner
+            .run("ip", &args(&["-j", "-4", "route", "show", "default"]))
+            .map(|j| netdual::parse_default_routes(&j))
+            .unwrap_or_default();
+        let pair = netdual::select_pair(&routes, &crate::sysmon::network::adapter_kind)
+            .and_then(|p| {
+                if netdual::rp_filter_mode(&p.wired.dev) == 1 {
+                    Err(format!(
+                        "strict reverse-path filtering (rp_filter=1) on {} would drop game replies; set it to 2 (loose)",
+                        p.wired.dev
+                    ))
+                } else {
+                    Ok(p)
+                }
+            });
+        let pair = match pair {
+            Ok(p) => p,
+            Err(e) => {
+                if self.dual.is_some() {
+                    self.remove_dual();
+                }
+                self.dual_error = Some(e);
+                return;
+            }
+        };
+        let rules = self
+            .runner
+            .run("ip", &args(&["-j", "-4", "rule", "show"]))
+            .unwrap_or_default();
+        if self.dual.as_ref() == Some(&pair) && netdual::rules_in_place(&rules) {
+            self.dual_error = None;
+            return;
+        }
+        if self.dual.is_some() {
+            self.remove_dual();
+        } else if let Some(e) = netdual::foreign_rule_conflict(&rules) {
+            self.dual_error = Some(e);
+            return;
+        }
+        for a in netdual::apply_commands(&pair) {
+            if let Err(e) = self.runner.run("ip", &a) {
+                warn!("netdual: {}", e);
+                self.dual = Some(pair);
+                self.remove_dual();
+                self.dual_error = Some(e);
+                return;
+            }
+        }
+        info!(
+            "netdual: games via {}, other traffic via {}",
+            pair.wired.dev, pair.wireless.dev
+        );
+        self.dual = Some(pair);
+        self.dual_error = None;
+    }
+
+    /// Remove Dual Force's rules and tables. Without a record of applying them
+    /// (start-up), only when the rules at our priorities look like ours.
+    pub fn remove_dual(&mut self) {
+        use crate::netdual;
+        if self.dual.is_none() {
+            let rules = self
+                .runner
+                .run("ip", &args(&["-j", "-4", "rule", "show"]))
+                .unwrap_or_default();
+            if netdual::foreign_rule_conflict(&rules).is_some() {
+                return;
+            }
+        } else {
+            info!("netdual: removing routing rules");
+        }
+        for a in netdual::remove_commands() {
+            let _ = self.runner.run("ip", &a);
+        }
+        self.dual = None;
     }
 
     /// Keep OMEN Space's nftables table in line with the running games (step
     /// 3) and apps (step 4), and refresh per-app rates.
     pub fn reconcile_games(&mut self) {
-        let games = if self.config.game_priority {
+        let prio = self.config.game_priority;
+        let dual_dev = self.dual.as_ref().map(|p| p.wired.dev.clone());
+        let games = if prio || dual_dev.is_some() {
             crate::netprio::find_game_slices(&self.cgroup_root)
         } else {
             Vec::new()
@@ -384,22 +497,30 @@ impl Shaper {
         let unchanged = games == self.game_slices
             && apps == self.app_units
             && self.config.app_limits == self.loaded_limits
+            && (games.is_empty() || (prio == self.loaded_prio && dual_dev == self.loaded_dual_dev))
             && self.game_error.is_none();
         if !unchanged {
             if games.is_empty() && apps.is_empty() {
                 self.remove_game_rules();
                 self.game_error = None;
             } else {
-                let extra = crate::netapps::chains(&apps, &self.app_index, &self.config.app_limits);
+                let mut extra =
+                    crate::netapps::chains(&apps, &self.app_index, &self.config.app_limits);
+                if let Some(ref dev) = dual_dev {
+                    if !games.is_empty() {
+                        extra.push_str(&crate::netdual::chains(&games, dev));
+                    }
+                }
+                let prio_slices: &[crate::netprio::GameSlice] = if prio { &games } else { &[] };
                 match self.runner.run_input(
                     "nft",
                     &args(&["-f", "-"]),
-                    &crate::netprio::ruleset(&games, &extra),
+                    &crate::netprio::ruleset(prio_slices, &extra),
                 ) {
                     Ok(_) => {
                         if games != self.game_slices && !games.is_empty() {
                             info!(
-                                "netprio: prioritising games in {}",
+                                "netprio: matching game traffic in {}",
                                 games
                                     .iter()
                                     .map(|s| s.path.as_str())
@@ -413,6 +534,8 @@ impl Shaper {
                         self.game_slices = games;
                         self.app_units = apps;
                         self.loaded_limits = self.config.app_limits.clone();
+                        self.loaded_prio = prio;
+                        self.loaded_dual_dev = dual_dev;
                         // Reloading resets the counters.
                         self.app_prev.clear();
                         self.game_error = None;
@@ -648,6 +771,11 @@ impl Shaper {
             games_running: crate::netprio::count_game_scopes(&self.cgroup_root, &self.game_slices),
             game_error: self.game_error.clone(),
             app_monitor: self.config.app_monitor,
+            dual_force: self.config.dual_force,
+            dual_active: self.dual.is_some(),
+            dual_wired: self.dual.as_ref().map(|p| p.wired.dev.clone()),
+            dual_wireless: self.dual.as_ref().map(|p| p.wireless.dev.clone()),
+            dual_error: self.dual_error.clone(),
         }
     }
 }
@@ -669,7 +797,9 @@ impl NetworkService {
             }
             // Our nftables table is never meant to outlive the daemon.
             shaper.remove_game_rules();
+            shaper.remove_dual();
             shaper.reconcile(default_device());
+            shaper.reconcile_dual();
             shaper.reconcile_games();
             shaper
         })
@@ -692,7 +822,11 @@ impl NetworkService {
                 tokio::time::sleep(std::time::Duration::from_secs(GAME_RECHECK_SECS)).await;
                 tick += GAME_RECHECK_SECS;
                 let mut g = shaper.lock().await;
+                if g.config.dual_force || g.dual.is_some() {
+                    tokio::task::block_in_place(|| g.reconcile_dual());
+                }
                 if g.config.game_priority
+                    || g.config.dual_force
                     || g.config.app_monitor
                     || !g.game_slices.is_empty()
                     || !g.app_units.is_empty()
@@ -715,6 +849,7 @@ impl NetworkService {
         tokio::task::block_in_place(|| {
             g.remove(None);
             g.remove_game_rules();
+            g.remove_dual();
         });
     }
 }
@@ -744,6 +879,7 @@ impl NetworkService {
             game_priority: g.config.game_priority,
             app_monitor: g.config.app_monitor,
             app_limits: g.config.app_limits.clone(),
+            dual_force: g.config.dual_force,
         };
         cfg.validate().map_err(fdo::Error::InvalidArgs)?;
         cfg.save().map_err(fdo::Error::Failed)?;
@@ -802,6 +938,21 @@ impl NetworkService {
         g.config = cfg;
         tokio::task::block_in_place(|| g.reconcile_games());
         Ok(serde_json::to_string(&g.app_usage).unwrap_or_else(|_| "[]".to_string()))
+    }
+
+    /// Enable / disable Dual Force (step 5). Returns the status JSON.
+    async fn set_dual_force(&self, enabled: bool) -> fdo::Result<String> {
+        let mut g = self.shaper.lock().await;
+        let mut cfg = g.config.clone();
+        cfg.dual_force = enabled;
+        cfg.save().map_err(fdo::Error::Failed)?;
+        g.config = cfg;
+        let st = tokio::task::block_in_place(|| {
+            g.reconcile_dual();
+            g.reconcile_games();
+            g.status()
+        });
+        Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
     }
 
     /// Enable / disable game traffic priority (step 3). Returns the status JSON.
@@ -899,6 +1050,23 @@ mod tests {
             fail_on,
         };
         (Shaper::new(Box::new(runner), cfg, false), log)
+    }
+
+    #[test]
+    fn dual_force_without_two_links_changes_nothing() {
+        let cfg = ShapingConfig {
+            dual_force: true,
+            ..Default::default()
+        };
+        let (mut sh, log) = shaper("fq_codel", cfg, None);
+        sh.reconcile_dual();
+        let st = sh.status();
+        assert!(st.dual_force && !st.dual_active);
+        assert!(st.dual_error.unwrap().contains("Ethernet"));
+        assert!(
+            !log.lock().unwrap().iter().any(|l| l.contains(" rule ")),
+            "no routing rule touched"
+        );
     }
 
     fn on(down: u32, up: u32) -> ShapingConfig {

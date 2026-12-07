@@ -68,6 +68,12 @@ pub enum SystemCommand {
         #[arg(value_parser = ["status", "on", "off"], default_value = "status")]
         action: String,
     },
+    /// Dual Force: games (started with `omen-cli game-run`) over Ethernet, all other traffic over Wi-Fi
+    DualForce {
+        /// status (default), on or off
+        #[arg(value_parser = ["status", "on", "off"], default_value = "status")]
+        action: String,
+    },
     /// Show network adapters (throughput, link) and latency to the gateway and internet
     Network {
         /// Seconds to sample before printing (latency pings start on request)
@@ -153,6 +159,7 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
         }
         SystemCommand::Network { seconds } => network(conn, *seconds).await?,
         SystemCommand::GamePriority { action } => game_priority(conn, action).await?,
+        SystemCommand::DualForce { action } => dual_force(conn, action).await?,
         SystemCommand::Apps { action } => apps(conn, action).await?,
         SystemCommand::AppLimit { app, down, up } => app_limit(conn, app, *down, *up).await?,
         SystemCommand::LagReduction { action, down, up } => {
@@ -674,6 +681,45 @@ mod lag_reduction_tests {
         };
         assert!(lag_reduction_text(&err).contains("not applied: eno1 already has"));
     }
+}
+
+/// `omen-cli system dual-force [status|on|off]`.
+async fn dual_force(conn: &zbus::Connection, action: &str) -> anyhow::Result<()> {
+    let proxy = omen_types::NetworkProxy::new(conn).await?;
+    let json = if action == "status" {
+        proxy.get_shaping().await
+    } else {
+        proxy.set_dual_force(action == "on").await
+    };
+    let st: omen_types::ShapingStatus = match json {
+        Ok(j) => serde_json::from_str(&j).unwrap_or_default(),
+        Err(zbus::Error::MethodError(_, Some(msg), _)) => anyhow::bail!("refused: {}", msg),
+        Err(_) => {
+            println!("(this daemon does not support Dual Force yet; update OMEN Space)");
+            return Ok(());
+        }
+    };
+    println!("{}", dual_force_text(&st));
+    Ok(())
+}
+
+pub(crate) fn dual_force_text(st: &omen_types::ShapingStatus) -> String {
+    let mut out = format!("Dual Force: {}", if st.dual_force { "on" } else { "off" });
+    if st.dual_force {
+        match (&st.dual_error, &st.dual_wired, &st.dual_wireless) {
+            (Some(e), _, _) => out.push_str(&format!("\n  not applied: {}", e)),
+            (None, Some(w), Some(wl)) if st.dual_active => out.push_str(&format!(
+                "\n  games via {}, other traffic via {} (IPv4)\n  games running: {}",
+                w, wl, st.games_running
+            )),
+            _ => out.push_str("\n  not applied yet"),
+        }
+        out.push_str(&format!(
+            "\n  start games with the Steam launch option: {}",
+            omen_types::GAME_RUN_LAUNCH_OPTION
+        ));
+    }
+    out
 }
 
 /// `omen-cli system game-priority [status|on|off]`.

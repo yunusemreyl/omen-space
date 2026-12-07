@@ -346,6 +346,8 @@ pub trait Network {
     ) -> zbus::Result<String>;
     /// Enable / disable game traffic priority; returns the status JSON.
     async fn set_game_priority(&self, enabled: bool) -> zbus::Result<String>;
+    /// Enable / disable Dual Force; returns the status JSON.
+    async fn set_dual_force(&self, enabled: bool) -> zbus::Result<String>;
     /// Enable / disable per-app usage & limits; returns the status JSON.
     async fn set_app_monitor(&self, enabled: bool) -> zbus::Result<String>;
     /// JSON list of `AppUsage`.
@@ -397,6 +399,12 @@ pub struct ShapingStatus {
     pub game_error: Option<String>,
     /// Per-app usage & limits (#458 step 4).
     pub app_monitor: bool,
+    /// Dual Force (#458 step 5): games over Ethernet, the rest over Wi-Fi.
+    pub dual_force: bool,
+    pub dual_active: bool,
+    pub dual_wired: Option<String>,
+    pub dual_wireless: Option<String>,
+    pub dual_error: Option<String>,
 }
 
 // ── Rgb Service Proxy ─────────────────────────────────────────────────────────
