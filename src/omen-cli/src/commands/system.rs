@@ -715,7 +715,7 @@ pub(crate) fn dual_force_text(st: &omen_types::ShapingStatus) -> String {
             _ => out.push_str("\n  not applied yet"),
         }
         out.push_str(&format!(
-            "\n  start games with the Steam launch option: {}",
+            "\n  Steam games are detected automatically; start other games with: {}",
             omen_types::GAME_RUN_LAUNCH_OPTION
         ));
     }

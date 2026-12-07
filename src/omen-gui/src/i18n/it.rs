@@ -129,7 +129,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("net_game_running", "Attivo · {n} gioco/i con priorità in esecuzione"),
     ("net_game_needs_lag", "attiva Riduci il lag sotto carico perché abbia effetto"),
     ("net_dual_title", "Dual Force (giochi su Ethernet, il resto su Wi-Fi)"),
-    ("net_dual_desc", "Con Ethernet e Wi-Fi entrambi connessi, i giochi avviati con l'opzione qui sopra usano Ethernet e tutto il resto del traffico (download, aggiornamenti, streaming) usa il Wi-Fi, così non condividono la connessione. Solo IPv4."),
+    ("net_dual_desc", "Con Ethernet e Wi-Fi entrambi connessi, i giochi (quelli di Steam automaticamente, gli altri avviati con il comando qui sopra) usano Ethernet e tutto il resto del traffico (download, aggiornamenti, streaming) usa il Wi-Fi, così non condividono la connessione. Solo IPv4."),
     ("net_dual_active", "Attivo · giochi su {wired}, resto del traffico su {wifi}"),
     ("net_apps_title", "Uso e limiti per app"),
     ("net_apps_desc", "Mostra quanto scarica e carica ogni app desktop e permette di limitarlo."),

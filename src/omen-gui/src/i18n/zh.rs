@@ -129,7 +129,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("net_game_running", "已启用 · 正在运行 {n} 个优先游戏"),
     ("net_game_needs_lag", "需开启“降低负载下的延迟”才会生效"),
     ("net_dual_title", "Dual Force（游戏走以太网，其余走 Wi-Fi）"),
-    ("net_dual_desc", "以太网和 Wi-Fi 同时连接时，使用上方启动选项启动的游戏走以太网，其他所有流量（下载、更新、串流）走 Wi-Fi，互不争抢同一连接。仅限 IPv4。"),
+    ("net_dual_desc", "以太网和 Wi-Fi 同时连接时，游戏（Steam 游戏自动识别，其他游戏用上方命令启动）走以太网，其他所有流量（下载、更新、串流）走 Wi-Fi，互不争抢同一连接。仅限 IPv4。"),
     ("net_dual_active", "已启用 · 游戏经 {wired}，其他流量经 {wifi}"),
     ("net_apps_title", "按应用的用量与限速"),
     ("net_apps_desc", "显示每个桌面应用的下载和上传量，并可限制其速度。"),

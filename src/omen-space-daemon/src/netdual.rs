@@ -11,7 +11,7 @@
 //! | 4402 | `from <Ethernet address> lookup 4410`         | connections already bound to the Ethernet address stay there
 //! | 4403 | `lookup 4411`                                 | everything else → Wi-Fi default route
 //!
-//! Game packets (from `omen_games.slice`, see step 3) are marked in an
+//! Game packets (Steam game scopes and `omen_games.slice`, see step 3) are marked in an
 //! nftables `route` chain, which makes the kernel route them again with the
 //! mark. A game socket picked its source address before the mark existed (the
 //! Wi-Fi address), so a masquerade rule rewrites it to the Ethernet address on
