@@ -11,11 +11,16 @@
 //! | 4402 | `from <Ethernet address> lookup 4410`         | connections already bound to the Ethernet address stay there
 //! | 4403 | `lookup 4411`                                 | everything else → Wi-Fi default route
 //!
-//! Game packets (Steam game scopes and `omen_games.slice`, see step 3) are marked in an
-//! nftables `route` chain, which makes the kernel route them again with the
-//! mark. A game socket picked its source address before the mark existed (the
-//! Wi-Fi address), so a masquerade rule rewrites it to the Ethernet address on
-//! the way out; replies then come back on Ethernet and are mapped back.
+//! Game connections (Steam game scopes and `omen_games.slice`, see step 3) are
+//! flagged in their connection mark when they *start*, and every packet of a
+//! flagged connection gets the packet mark in an nftables `route` chain, which
+//! makes the kernel route it again with the mark. A game socket picked its
+//! source address before the mark existed (the Wi-Fi address), so a masquerade
+//! rule rewrites it to the Ethernet address on the way out; replies then come
+//! back on Ethernet and are mapped back. Connections a game opened before it
+//! was recognised (or before Dual Force was switched on) are left on their
+//! original link: re-routing them without source NAT would send their packets
+//! out on Ethernet while the replies keep arriving on Wi-Fi.
 //!
 //! IPv4 only (IPv6 keeps the system's routing). Not applied while a VPN or any
 //! non-physical link carries the default route, when the rule priorities /
@@ -33,6 +38,9 @@ pub const TABLE_REST: u32 = 4411;
 /// Packet mark for game traffic (low 16 bits of the packet mark).
 pub const GAME_FWMARK: u32 = 0x4f4d;
 pub const FWMARK_MASK: u32 = 0xffff;
+/// Connection-mark bit flagging a game connection routed over Ethernet (not
+/// used by game priority's DSCP bits 24, 26-31 or the per-app bits 16-23).
+pub const CT_DUAL_BIT: u32 = 0x0200_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DefaultRoute {
@@ -237,10 +245,14 @@ pub fn chains(game_slices: &[crate::netprio::GameSlice], wired_dev: &str) -> Str
     );
     for sl in game_slices {
         c.push_str(&format!(
-            "    meta nfproto ipv4 socket cgroupv2 level {} \"{}\" meta mark set meta mark and 0x{:08x} or 0x{:08x}\n",
-            sl.level, sl.path, !FWMARK_MASK, GAME_FWMARK
+            "    meta nfproto ipv4 ct state new socket cgroupv2 level {} \"{}\" ct mark set ct mark or 0x{:08x}\n",
+            sl.level, sl.path, CT_DUAL_BIT
         ));
     }
+    c.push_str(&format!(
+        "    meta nfproto ipv4 ct mark and 0x{:08x} == 0x{:08x} meta mark set meta mark and 0x{:08x} or 0x{:08x}\n",
+        CT_DUAL_BIT, CT_DUAL_BIT, !FWMARK_MASK, GAME_FWMARK
+    ));
     c.push_str("  }\n");
     c.push_str(&format!(
         "  chain dual_nat {{\n    type nat hook postrouting priority srcnat; policy accept;\n    meta nfproto ipv4 meta mark and 0x{:08x} == 0x{:08x} oifname \"{}\" masquerade\n  }}\n",
@@ -334,7 +346,15 @@ mod tests {
         };
         let c = chains(&[sl], "eno1");
         assert!(c.contains("type route hook output priority mangle"));
-        assert!(c.contains("meta mark set meta mark and 0xffff0000 or 0x00004f4d"));
+        assert!(c.contains(
+            "meta nfproto ipv4 ct state new socket cgroupv2 level 4 \"user.slice/user-1000.slice/user@1000.service/omen_games.slice\" ct mark set ct mark or 0x02000000"
+        ));
+        assert!(c.contains(
+            "meta nfproto ipv4 ct mark and 0x02000000 == 0x02000000 meta mark set meta mark and 0xffff0000 or 0x00004f4d"
+        ));
+        // Bit is free in the other features' connection-mark layouts.
+        assert_eq!(CT_DUAL_BIT & crate::netprio::CT_MARK_MASK, 0);
+        assert_eq!(CT_DUAL_BIT & crate::netapps::APP_MARK_MASK, 0);
         assert!(c.contains("meta mark and 0x0000ffff == 0x00004f4d oifname \"eno1\" masquerade"));
     }
 }
