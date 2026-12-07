@@ -1,5 +1,7 @@
 //! `omen-cli game-run <command…>`: start a game with network priority (#458,
-//! step 3). Use it as a Steam launch option: `omen-cli game-run %command%`.
+//! step 3), e.g. as a launch option in Heroic / Lutris or a command prefix.
+//! Steam games need no wrapper: the daemon recognises the scope the Steam
+//! client starts each game in (`app-steam-app<AppID>-<pid>.scope`).
 //!
 //! The game is started in its own systemd scope under the user slice
 //! `omen_games.slice`. While the daemon's "Prioritise games" switch is on, the

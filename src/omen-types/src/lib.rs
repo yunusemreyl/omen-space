@@ -375,8 +375,10 @@ pub struct AppUsage {
     pub upload_kbit: u32,
 }
 
-/// Steam launch option that starts a game with network priority (#458 step 3).
-pub const GAME_RUN_LAUNCH_OPTION: &str = "omen-cli game-run %command%";
+/// Wrapper / command prefix that starts a non-Steam game with network priority
+/// (#458 step 3), e.g. Heroic's "wrapper command" or Lutris' "command prefix".
+/// Steam games are recognised without it.
+pub const GAME_RUN_LAUNCH_OPTION: &str = "omen-cli game-run";
 /// User slice the `omen-cli game-run` wrapper puts games in.
 pub const GAME_SLICE: &str = "omen_games.slice";
 
