@@ -251,6 +251,18 @@ pub async fn get_game_mode_trigger_async() -> Result<String, Box<dyn std::error:
     Ok(proxy.get_game_mode_trigger().await?)
 }
 
+/// Ask the daemon to keep latency pings running for the next 30 s. Fire and
+/// forget: errors (older daemon without the method) are ignored.
+pub fn watch_network() {
+    get_runtime().spawn(async {
+        if let Ok(conn) = get_conn().await {
+            if let Ok(proxy) = SysMonProxy::new(&conn).await {
+                let _ = proxy.watch_network().await;
+            }
+        }
+    });
+}
+
 /// Settings backup: the daemon's settings bundle (JSON).
 pub async fn export_settings_async() -> Result<String, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;

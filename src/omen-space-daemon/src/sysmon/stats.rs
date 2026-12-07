@@ -432,6 +432,9 @@ pub fn fetch_system_stats() -> SystemStats {
     // ── 10. Live Battery Telemetry ─────────────────────────────────────────
     stats.battery = crate::sysmon::battery::current_battery();
 
+    // ── 11. Network adapters and (on-demand) latency ──────────────────────
+    stats.network = Some(crate::sysmon::network::current_network());
+
     stats
 }
 

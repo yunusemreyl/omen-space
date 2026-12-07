@@ -66,6 +66,13 @@ impl SysMonInterface {
             })
     }
 
+    /// Keep latency sampling (ICMP pings to the gateway and the internet) running
+    /// for the next 30 s. Clients that show latency call this periodically; with no
+    /// caller the daemon sends no pings at all.
+    async fn watch_network(&self) {
+        crate::sysmon::network::watch();
+    }
+
     async fn generate_rgb_issue(&self) -> String {
         tokio::task::spawn_blocking(build_unified_system_dump)
             .await
