@@ -104,16 +104,77 @@ pub(super) fn build() -> gtk::Box {
         .build();
     section.append(&status);
 
+    // ── Game traffic priority (step 3) ───────────────────────────────────
+    section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let g_head = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let g_title = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .build();
+    g_title.append(
+        &gtk::Label::builder()
+            .label(i18n::t("net_game_title"))
+            .css_classes(["os-mon-key"])
+            .halign(gtk::Align::Start)
+            .build(),
+    );
+    g_title.append(
+        &gtk::Label::builder()
+            .label(i18n::t("net_game_desc"))
+            .css_classes(["os-panel-sub"])
+            .halign(gtk::Align::Start)
+            .wrap(true)
+            .max_width_chars(80)
+            .xalign(0.0)
+            .build(),
+    );
+    g_head.append(&g_title);
+    let g_switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    g_head.append(&g_switch);
+    section.append(&g_head);
+    let g_launch = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    g_launch.append(
+        &gtk::Label::builder()
+            .label(i18n::t("net_game_launch"))
+            .css_classes(["os-panel-sub"])
+            .build(),
+    );
+    g_launch.append(
+        &gtk::Label::builder()
+            .label(omen_types::GAME_RUN_LAUNCH_OPTION)
+            .css_classes(["os-mon-kv-val", "monospace"])
+            .selectable(true)
+            .build(),
+    );
+    section.append(&g_launch);
+    let g_status = gtk::Label::builder()
+        .label("")
+        .css_classes(["os-mon-kv-val"])
+        .halign(gtk::Align::Start)
+        .wrap(true)
+        .max_width_chars(80)
+        .xalign(0.0)
+        .build();
+    section.append(&g_status);
+
     // Ignore switch notifications caused by loading the current state.
     let loading = std::rc::Rc::new(std::cell::Cell::new(true));
 
     let show = {
-        let (switch, down, up, status, loading) = (
+        let (switch, down, up, status, loading, g_switch, g_status) = (
             switch.clone(),
             down.clone(),
             up.clone(),
             status.clone(),
             loading.clone(),
+            g_switch.clone(),
+            g_status.clone(),
         );
         move |res: Result<omen_types::ShapingStatus, String>| {
             loading.set(true);
@@ -123,6 +184,8 @@ pub(super) fn build() -> gtk::Box {
                     down.set_value(st.download_mbit as f64);
                     up.set_value(st.upload_mbit as f64);
                     status.set_label(&status_text(&st));
+                    g_switch.set_active(st.game_priority);
+                    g_status.set_label(&game_status_text(&st));
                 }
                 Err(e) => status.set_label(&format!("{}: {}", i18n::t("net_lag_error"), e)),
             }
@@ -169,16 +232,33 @@ pub(super) fn build() -> gtk::Box {
         let submit = submit.clone();
         apply.connect_clicked(move |_| submit());
     }
-    switch.connect_active_notify(move |sw| {
-        debug_log(&format!(
-            "switch -> {} (loading={})",
-            sw.is_active(),
-            loading.get()
-        ));
-        if !loading.get() {
-            submit();
-        }
-    });
+    {
+        let loading = loading.clone();
+        switch.connect_active_notify(move |sw| {
+            debug_log(&format!(
+                "switch -> {} (loading={})",
+                sw.is_active(),
+                loading.get()
+            ));
+            if !loading.get() {
+                submit();
+            }
+        });
+    }
+    {
+        let show = show.clone();
+        g_switch.connect_active_notify(move |sw| {
+            if loading.get() {
+                return;
+            }
+            let en = sw.is_active();
+            debug_log(&format!("game priority -> {}", en));
+            let show = show.clone();
+            glib::spawn_future_local(async move {
+                show(on_runtime(crate::daemon_client::set_game_priority_async(en)).await);
+            });
+        });
+    }
 
     section
 }
@@ -194,6 +274,21 @@ fn status_text(st: &omen_types::ShapingStatus) -> String {
         (true, Some(dev)) => i18n::t("net_lag_active").replace("{dev}", dev),
         _ => i18n::t("net_lag_off").to_string(),
     }
+}
+
+fn game_status_text(st: &omen_types::ShapingStatus) -> String {
+    if !st.game_priority {
+        return i18n::t("net_lag_off").to_string();
+    }
+    if let Some(ref e) = st.game_error {
+        return format!("{}: {}", i18n::t("net_lag_error"), e);
+    }
+    let mut s = i18n::t("net_game_running").replace("{n}", &st.games_running.to_string());
+    if !st.enabled {
+        s.push_str(" · ");
+        s.push_str(i18n::t("net_game_needs_lag"));
+    }
+    s
 }
 
 /// Timing log for the lag-reduction controls, on stderr when

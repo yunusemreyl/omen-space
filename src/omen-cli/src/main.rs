@@ -39,6 +39,13 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: commands::system::SystemCommand,
     },
+    /// Start a game with network priority (Steam launch option:
+    /// `omen-cli game-run %command%`). Needs "Prioritise games" turned on.
+    GameRun {
+        /// The game command and its arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        cmd: Vec<String>,
+    },
     /// Quick HUD Overlay controls (global hotkey, Shift+F2 by default)
     Overlay {
         #[command(subcommand)]
@@ -49,6 +56,10 @@ pub enum Commands {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    // The launch wrapper must not depend on the daemon or D-Bus.
+    if let Some(Commands::GameRun { cmd }) = &cli.command {
+        return Err(commands::game_run::exec(cmd));
+    }
     let conn = if let Ok(sys_conn) = zbus::Connection::system().await {
         if let Ok(proxy) = omen_types::PlatformProxy::new(&sys_conn).await {
             if proxy.ping().await.is_ok() {
@@ -82,6 +93,7 @@ async fn main() -> Result<()> {
 async fn run_command(cmd: &Commands, conn: &zbus::Connection) -> Result<()> {
     match cmd {
         Commands::Fetch => fetch::print_omen_fetch(conn).await?,
+        Commands::GameRun { .. } => unreachable!("handled before connecting"),
         Commands::Battery => {
             commands::system::handle(&commands::system::SystemCommand::Battery, conn).await?
         }
