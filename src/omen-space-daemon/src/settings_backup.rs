@@ -98,6 +98,13 @@ const SECTIONS: &[Section] = &[
         default: None,
     },
     Section {
+        key: "network",
+        path: crate::netshape::CONFIG_PATH,
+        tuning: Tuning::None,
+        validate: crate::netshape::validate_backup_section,
+        default: None,
+    },
+    Section {
         key: "undervolt",
         path: "/etc/omen-space/undervolt.json",
         tuning: Tuning::Whole,

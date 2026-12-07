@@ -1,6 +1,7 @@
 mod charts;
 mod drives_ui;
 mod net_chart;
+mod net_shaping_ui;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -829,6 +830,10 @@ fn build_network_panel() -> NetPanel {
     charts.append(&throughput_chart);
     charts.append(&latency_chart);
     panel.append(&charts);
+
+    // "Reduce lag under load" (CAKE), opt-in.
+    panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    panel.append(&net_shaping_ui::build());
 
     NetPanel {
         panel,

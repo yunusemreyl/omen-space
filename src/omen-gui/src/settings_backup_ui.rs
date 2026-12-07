@@ -64,7 +64,7 @@ pub fn build_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
 }
 
 /// Run a daemon call on the shared tokio runtime and await it from the GTK loop.
-async fn on_runtime<F, T>(fut: F) -> Result<T, String>
+pub(crate) async fn on_runtime<F, T>(fut: F) -> Result<T, String>
 where
     F: std::future::Future<Output = Result<T, String>> + Send + 'static,
     T: Send + 'static,
