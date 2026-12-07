@@ -15,6 +15,7 @@ mod gamemode;
 mod hid_wizard;
 mod hotkey_monitor;
 mod mux;
+mod netshape;
 mod notifier;
 mod platform;
 mod power;
@@ -48,6 +49,7 @@ fn attach_services<'a>(
     ryzen_service: &ryzen::RyzenService,
     game_auto: &game_automation::GameAutomationService,
     settings_service: &settings_backup::SettingsService,
+    network_service: &netshape::NetworkService,
 ) -> zbus::Result<Builder<'a>> {
     builder
         .name("org.hp.omen")?
@@ -60,7 +62,8 @@ fn attach_services<'a>(
         .serve_at("/org/hp/omen/Undervolt", undervolt_service.clone())?
         .serve_at("/org/hp/omen/Ryzen", ryzen_service.clone())?
         .serve_at("/org/hp/omen/AppProfiles", game_auto.clone())?
-        .serve_at("/org/hp/omen/Settings", settings_service.clone())
+        .serve_at("/org/hp/omen/Settings", settings_service.clone())?
+        .serve_at("/org/hp/omen/Network", network_service.clone())
 }
 
 #[tokio::main]
@@ -120,6 +123,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let settings_service = settings_backup::SettingsService::new(power_service.clone());
 
+    // "Reduce lag under load" (#458): removes leftovers of a crashed run, then
+    // applies the saved config (off by default).
+    let network_service = netshape::NetworkService::new().await;
+    network_service.start_monitor();
+
     let power_auto = power_automation::PowerAutomationService::new(power_service.clone());
     power_auto.start_monitor();
 
@@ -135,6 +143,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &ryzen_service,
         &game_auto,
         &settings_service,
+        &network_service,
     )?
     .build()
     .await
@@ -157,6 +166,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 &ryzen_service,
                 &game_auto,
                 &settings_service,
+                &network_service,
             )?
             .build()
             .await?
@@ -220,6 +230,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     shutdown_fut.await;
     info!("Shutdown signal received — applying battery off-state charge policy...");
     platform_service.shutdown_battery_limiter().await;
+    network_service.shutdown().await;
 
     Ok(())
 }

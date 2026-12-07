@@ -36,6 +36,18 @@ pub enum SystemCommand {
     },
     /// Show live battery charge, health, and status
     Battery,
+    /// "Reduce lag under load": CAKE traffic shaping on the active adapter
+    LagReduction {
+        /// status (default), on or off
+        #[arg(value_parser = ["status", "on", "off"], default_value = "status")]
+        action: String,
+        /// Download bandwidth in Mbit/s (0 = do not shape downloads)
+        #[arg(long)]
+        down: Option<u32>,
+        /// Upload bandwidth in Mbit/s (0 = do not shape uploads)
+        #[arg(long)]
+        up: Option<u32>,
+    },
     /// Show network adapters (throughput, link) and latency to the gateway and internet
     Network {
         /// Seconds to sample before printing (latency pings start on request)
@@ -120,6 +132,9 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
             println!("Response: {}", res);
         }
         SystemCommand::Network { seconds } => network(conn, *seconds).await?,
+        SystemCommand::LagReduction { action, down, up } => {
+            lag_reduction(conn, action, *down, *up).await?
+        }
         SystemCommand::Battery => {
             let sysmon = omen_types::SysMonProxy::new(conn).await?;
             let diag_str = sysmon.get_diagnostics().await?;
@@ -550,5 +565,90 @@ mod network_report_tests {
             r.contains("(192.168.1.1): 0.6 ms, avg 0.7 ms, jitter 0.1 ms, 0% loss over 3 pings")
         );
         assert!(r.contains("Internet\x1b[0m: no data"));
+    }
+}
+
+/// `omen-cli system lag-reduction [status|on|off] [--down N] [--up N]`.
+async fn lag_reduction(
+    conn: &zbus::Connection,
+    action: &str,
+    down: Option<u32>,
+    up: Option<u32>,
+) -> anyhow::Result<()> {
+    let proxy = omen_types::NetworkProxy::new(conn).await?;
+    let current: omen_types::ShapingStatus = match proxy.get_shaping().await {
+        Ok(j) => serde_json::from_str(&j).unwrap_or_default(),
+        Err(_) => {
+            println!("(this daemon does not support lag reduction yet; update OMEN Space)");
+            return Ok(());
+        }
+    };
+    let status = if action == "status" {
+        current
+    } else {
+        let enabled = action == "on";
+        let res = proxy
+            .set_shaping(
+                enabled,
+                down.unwrap_or(current.download_mbit),
+                up.unwrap_or(current.upload_mbit),
+            )
+            .await;
+        match res {
+            Ok(j) => serde_json::from_str(&j).unwrap_or_default(),
+            Err(zbus::Error::MethodError(_, Some(msg), _)) => {
+                anyhow::bail!("refused: {}", msg)
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    println!("{}", lag_reduction_text(&status));
+    Ok(())
+}
+
+pub(crate) fn lag_reduction_text(st: &omen_types::ShapingStatus) -> String {
+    let mut out = format!(
+        "Lag reduction: {} (download {} Mbit/s, upload {} Mbit/s)",
+        if st.enabled { "on" } else { "off" },
+        st.download_mbit,
+        st.upload_mbit
+    );
+    if !st.tools_available {
+        out.push_str("\n  unavailable: install iproute2 (tc, ip)");
+    } else if let Some(ref e) = st.error {
+        out.push_str(&format!("\n  not applied: {}", e));
+    } else if let (true, Some(dev)) = (st.active, st.device.as_deref()) {
+        out.push_str(&format!("\n  active on {}", dev));
+    }
+    out
+}
+
+#[cfg(test)]
+mod lag_reduction_tests {
+    use super::lag_reduction_text;
+    use omen_types::ShapingStatus;
+
+    #[test]
+    fn status_lines() {
+        let on = ShapingStatus {
+            enabled: true,
+            download_mbit: 300,
+            upload_mbit: 30,
+            active: true,
+            device: Some("eno1".into()),
+            tools_available: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            lag_reduction_text(&on),
+            "Lag reduction: on (download 300 Mbit/s, upload 30 Mbit/s)\n  active on eno1"
+        );
+        let err = ShapingStatus {
+            enabled: true,
+            error: Some("eno1 already has a custom root qdisc (htb); not replacing it".into()),
+            tools_available: true,
+            ..Default::default()
+        };
+        assert!(lag_reduction_text(&err).contains("not applied: eno1 already has"));
     }
 }

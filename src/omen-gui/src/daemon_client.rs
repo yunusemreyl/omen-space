@@ -263,6 +263,33 @@ pub fn watch_network() {
     });
 }
 
+/// "Reduce lag under load": current status.
+pub async fn get_shaping_async() -> Result<omen_types::ShapingStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy.get_shaping().await.map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// "Reduce lag under load": apply settings and return the new status.
+pub async fn set_shaping_async(
+    enabled: bool,
+    download_mbit: u32,
+    upload_mbit: u32,
+) -> Result<omen_types::ShapingStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_shaping(enabled, download_mbit, upload_mbit)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Settings backup: the daemon's settings bundle (JSON).
 pub async fn export_settings_async() -> Result<String, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;

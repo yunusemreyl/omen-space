@@ -1,0 +1,716 @@
+//! "Reduce lag under load" (#458, step 2): CAKE on the default-route adapter.
+//!
+//! When the link is saturated (a download, an upload, a game update), packets
+//! queue up in buffers and latency for everything else jumps ("bufferbloat").
+//! Shaping traffic slightly below the line rate with the CAKE qdisc keeps the
+//! queue in this machine, where CAKE can schedule it fairly, so latency stays
+//! low. Upload is shaped on the adapter itself; download is redirected through
+//! an IFB device (`omen-ifb0`) and shaped there.
+//!
+//! Safety rules:
+//! - Off by default, and only ever applied to the adapter carrying the default
+//!   route.
+//! - Never replaces a root qdisc the user configured: only kernel defaults
+//!   (`fq_codel`, `mq`, `noqueue`, `pfifo_fast`, `fq`) or our own CAKE.
+//! - What was applied is recorded in a state file *before* changing anything,
+//!   so it is removed on disable, on daemon stop, and on the next start after a
+//!   crash. `tc qdisc del ... root` returns the adapter to the kernel default.
+//! - Uses the `tc` and `ip` tools (iproute2); without them the feature reports
+//!   itself as unavailable.
+
+use log::{info, warn};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use zbus::{fdo, interface};
+
+pub const CONFIG_PATH: &str = "/etc/omen-space/network.json";
+const STATE_PATH: &str = "/var/lib/omen-space-daemon/netshape-state.json";
+pub const IFB_DEV: &str = "omen-ifb0";
+const MAX_MBIT: u32 = 100_000;
+/// Root qdiscs the kernel installs by itself; anything else is the user's.
+const DEFAULT_ROOT_KINDS: &[&str] = &["fq_codel", "mq", "noqueue", "pfifo_fast", "fq"];
+const RECHECK_SECS: u64 = 15;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ShapingConfig {
+    pub enabled: bool,
+    /// 0 = do not shape that direction.
+    pub download_mbit: u32,
+    pub upload_mbit: u32,
+}
+
+impl ShapingConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.download_mbit > MAX_MBIT || self.upload_mbit > MAX_MBIT {
+            return Err(format!("bandwidth must be at most {} Mbit/s", MAX_MBIT));
+        }
+        if self.enabled && self.download_mbit == 0 && self.upload_mbit == 0 {
+            return Err("set a download and/or upload bandwidth".to_string());
+        }
+        Ok(())
+    }
+
+    fn load() -> Self {
+        std::fs::read_to_string(CONFIG_PATH)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Self>(&t).ok())
+            .filter(|c| c.validate().is_ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        crate::settings_backup::write_atomic(Path::new(CONFIG_PATH), &text)
+            .map_err(|e| format!("{}: {}", CONFIG_PATH, e))
+    }
+}
+
+/// Settings-backup validator for `network.json`.
+pub(crate) fn validate_backup_section(v: serde_json::Value) -> Result<serde_json::Value, String> {
+    let cfg: ShapingConfig = serde_json::from_value(v).map_err(|e| format!("invalid: {}", e))?;
+    cfg.validate()?;
+    serde_json::to_value(cfg).map_err(|e| e.to_string())
+}
+
+/// What this daemon applied, persisted before applying so it can be undone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AppliedState {
+    pub device: String,
+    pub egress: bool,
+    pub ingress: bool,
+}
+
+/// Runs a tool; returns stdout or an error message. Abstracted for tests.
+pub trait Runner: Send + Sync {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, String>;
+}
+
+pub struct SystemRunner;
+
+impl Runner for SystemRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{}: {}", program, e))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        } else {
+            Err(format!(
+                "{} {}: {}",
+                program,
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// Kind of `dev`'s root qdisc, from `tc -j qdisc show dev <dev> root`.
+pub fn parse_root_kind(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.as_array()?
+        .iter()
+        .find(|q| q["root"].as_bool() == Some(true) || q["parent"].is_null())
+        .and_then(|q| q["kind"].as_str())
+        .map(str::to_string)
+}
+
+/// Whether `dev` already has an ingress qdisc.
+pub fn has_ingress(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|a| a.iter().any(|q| q["kind"].as_str() == Some("ingress")))
+}
+
+/// Commands that apply shaping on `dev`. Upload: CAKE as the root qdisc.
+/// Download: ingress qdisc redirecting into the IFB device, CAKE on the IFB.
+/// `diffserv4` honours DSCP marks (used by game traffic priority, step 3).
+pub fn apply_commands(dev: &str, cfg: &ShapingConfig) -> Vec<(&'static str, Vec<String>)> {
+    let mut cmds = Vec::new();
+    if cfg.upload_mbit > 0 {
+        let bw = format!("{}mbit", cfg.upload_mbit);
+        cmds.push((
+            "tc",
+            args(&[
+                "qdisc",
+                "replace",
+                "dev",
+                dev,
+                "root",
+                "cake",
+                "bandwidth",
+                &bw,
+                "diffserv4",
+            ]),
+        ));
+    }
+    if cfg.download_mbit > 0 {
+        let bw = format!("{}mbit", cfg.download_mbit);
+        cmds.push(("ip", args(&["link", "add", "name", IFB_DEV, "type", "ifb"])));
+        cmds.push(("ip", args(&["link", "set", "dev", IFB_DEV, "up"])));
+        cmds.push((
+            "tc",
+            args(&["qdisc", "add", "dev", dev, "handle", "ffff:", "ingress"]),
+        ));
+        cmds.push((
+            "tc",
+            args(&[
+                "filter", "add", "dev", dev, "parent", "ffff:", "protocol", "all", "matchall",
+                "action", "mirred", "egress", "redirect", "dev", IFB_DEV,
+            ]),
+        ));
+        cmds.push((
+            "tc",
+            args(&[
+                "qdisc",
+                "replace",
+                "dev",
+                IFB_DEV,
+                "root",
+                "cake",
+                "bandwidth",
+                &bw,
+                "diffserv4",
+                "ingress",
+            ]),
+        ));
+    }
+    cmds
+}
+
+/// Commands that undo `state`. Each one may fail harmlessly (already gone).
+pub fn remove_commands(state: &AppliedState) -> Vec<(&'static str, Vec<String>)> {
+    let mut cmds = Vec::new();
+    if state.egress {
+        cmds.push(("tc", args(&["qdisc", "del", "dev", &state.device, "root"])));
+    }
+    if state.ingress {
+        cmds.push((
+            "tc",
+            args(&["qdisc", "del", "dev", &state.device, "ingress"]),
+        ));
+        cmds.push(("ip", args(&["link", "del", IFB_DEV])));
+    }
+    cmds
+}
+
+/// Default-route interface from `/proc/net/route`.
+fn default_device() -> Option<String> {
+    std::fs::read_to_string("/proc/net/route")
+        .ok()
+        .and_then(|t| crate::sysmon::network::parse_default_route(&t))
+        .map(|(dev, _)| dev)
+}
+
+fn load_state() -> Option<AppliedState> {
+    std::fs::read_to_string(STATE_PATH)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+fn save_state(state: Option<&AppliedState>) {
+    match state {
+        Some(s) => {
+            if let Ok(text) = serde_json::to_string(s) {
+                let _ = crate::settings_backup::write_atomic(Path::new(STATE_PATH), &text);
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(STATE_PATH);
+        }
+    }
+}
+
+/// Status reported over D-Bus.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct ShapingStatus {
+    pub enabled: bool,
+    pub download_mbit: u32,
+    pub upload_mbit: u32,
+    /// Shaping is in place on `device`.
+    pub active: bool,
+    pub device: Option<String>,
+    pub error: Option<String>,
+    pub tools_available: bool,
+}
+
+pub struct Shaper {
+    runner: Box<dyn Runner>,
+    config: ShapingConfig,
+    applied: Option<AppliedState>,
+    error: Option<String>,
+    persist: bool,
+}
+
+impl Shaper {
+    pub fn new(runner: Box<dyn Runner>, config: ShapingConfig, persist: bool) -> Self {
+        Self {
+            runner,
+            config,
+            applied: None,
+            error: None,
+            persist,
+        }
+    }
+
+    fn tools_available(&self) -> bool {
+        self.runner.run("tc", &args(&["-V"])).is_ok()
+            && self.runner.run("ip", &args(&["-V"])).is_ok()
+    }
+
+    fn set_applied(&mut self, s: Option<AppliedState>) {
+        if self.persist {
+            save_state(s.as_ref());
+        }
+        self.applied = s;
+    }
+
+    /// Undo whatever is recorded (this run or a previous, crashed one).
+    pub fn remove(&mut self, leftover: Option<AppliedState>) {
+        let state = self.applied.clone().or(leftover);
+        if let Some(state) = state {
+            // Only delete a root qdisc that is still our CAKE.
+            let root_is_ours = self
+                .runner
+                .run(
+                    "tc",
+                    &args(&["-j", "qdisc", "show", "dev", &state.device, "root"]),
+                )
+                .ok()
+                .and_then(|j| parse_root_kind(&j))
+                .is_some_and(|k| k == "cake");
+            let state = AppliedState {
+                egress: state.egress && root_is_ours,
+                ..state
+            };
+            for (prog, a) in remove_commands(&state) {
+                let _ = self.runner.run(prog, &a);
+            }
+            info!("netshape: removed shaping from {}", state.device);
+        }
+        self.set_applied(None);
+    }
+
+    /// Bring the system in line with the config for the default-route device.
+    pub fn reconcile(&mut self, device: Option<String>) {
+        if !self.config.enabled {
+            if self.applied.is_some() {
+                self.remove(None);
+            }
+            self.error = None;
+            return;
+        }
+        let Some(dev) = device else {
+            self.error = Some("no default route (offline?)".to_string());
+            if self.applied.is_some() {
+                self.remove(None);
+            }
+            return;
+        };
+        if !self.tools_available() {
+            self.error = Some("needs the `tc` and `ip` tools (iproute2)".to_string());
+            return;
+        }
+        // Already applied on this device and our CAKE is still there: nothing to do.
+        if let Some(ref a) = self.applied {
+            if a.device == dev && self.still_in_place(a) {
+                self.error = None;
+                return;
+            }
+            self.remove(None);
+        }
+        if let Err(e) = self.apply(&dev) {
+            warn!("netshape: {}", e);
+            self.error = Some(e);
+        } else {
+            self.error = None;
+        }
+    }
+
+    fn still_in_place(&self, a: &AppliedState) -> bool {
+        let root_ok = !a.egress
+            || self
+                .runner
+                .run(
+                    "tc",
+                    &args(&["-j", "qdisc", "show", "dev", &a.device, "root"]),
+                )
+                .ok()
+                .and_then(|j| parse_root_kind(&j))
+                .is_some_and(|k| k == "cake");
+        let ingress_ok = !a.ingress
+            || self
+                .runner
+                .run("tc", &args(&["-j", "qdisc", "show", "dev", &a.device]))
+                .is_ok_and(|j| has_ingress(&j));
+        root_ok && ingress_ok
+    }
+
+    fn apply(&mut self, dev: &str) -> Result<(), String> {
+        let root = self
+            .runner
+            .run("tc", &args(&["-j", "qdisc", "show", "dev", dev, "root"]))
+            .map_err(|e| format!("cannot read qdisc of {}: {}", dev, e))?;
+        if self.config.upload_mbit > 0 {
+            if let Some(kind) = parse_root_kind(&root) {
+                if !DEFAULT_ROOT_KINDS.contains(&kind.as_str()) {
+                    return Err(format!(
+                        "{} already has a custom root qdisc ({}); not replacing it",
+                        dev, kind
+                    ));
+                }
+            }
+        }
+        if self.config.download_mbit > 0 {
+            let all = self
+                .runner
+                .run("tc", &args(&["-j", "qdisc", "show", "dev", dev]))
+                .unwrap_or_default();
+            if has_ingress(&all) {
+                return Err(format!(
+                    "{} already has an ingress qdisc; not replacing it",
+                    dev
+                ));
+            }
+        }
+        // Record first, so a crash half-way is still cleaned up.
+        self.set_applied(Some(AppliedState {
+            device: dev.to_string(),
+            egress: self.config.upload_mbit > 0,
+            ingress: self.config.download_mbit > 0,
+        }));
+        for (prog, a) in apply_commands(dev, &self.config) {
+            if let Err(e) = self.runner.run(prog, &a) {
+                self.remove(None);
+                return Err(e);
+            }
+        }
+        info!(
+            "netshape: CAKE on {} (download {} Mbit/s, upload {} Mbit/s)",
+            dev, self.config.download_mbit, self.config.upload_mbit
+        );
+        Ok(())
+    }
+
+    pub fn status(&self) -> ShapingStatus {
+        ShapingStatus {
+            enabled: self.config.enabled,
+            download_mbit: self.config.download_mbit,
+            upload_mbit: self.config.upload_mbit,
+            active: self.applied.is_some(),
+            device: self.applied.as_ref().map(|a| a.device.clone()),
+            error: self.error.clone(),
+            tools_available: self.tools_available(),
+        }
+    }
+}
+
+/// D-Bus service `org.hp.omen.Network` at `/org/hp/omen/Network`.
+#[derive(Clone)]
+pub struct NetworkService {
+    shaper: Arc<Mutex<Shaper>>,
+}
+
+impl NetworkService {
+    /// Clean up after a crashed run, then apply the saved config.
+    pub async fn new() -> Self {
+        let mut shaper = Shaper::new(Box::new(SystemRunner), ShapingConfig::load(), true);
+        let leftover = load_state();
+        let svc = tokio::task::spawn_blocking(move || {
+            if leftover.is_some() {
+                shaper.remove(leftover);
+            }
+            shaper.reconcile(default_device());
+            shaper
+        })
+        .await
+        .unwrap_or_else(|_| Shaper::new(Box::new(SystemRunner), ShapingConfig::default(), true));
+        Self {
+            shaper: Arc::new(Mutex::new(svc)),
+        }
+    }
+
+    /// Re-apply when the default route moves to another adapter or something
+    /// removed our qdisc (e.g. the adapter was re-created).
+    pub fn start_monitor(&self) {
+        let shaper = self.shaper.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(RECHECK_SECS)).await;
+                let mut g = shaper.lock().await;
+                if !g.config.enabled && g.applied.is_none() {
+                    continue;
+                }
+                let dev = default_device();
+                tokio::task::block_in_place(|| g.reconcile(dev));
+            }
+        });
+    }
+
+    /// Remove shaping on daemon shutdown (it is re-applied on the next start).
+    pub async fn shutdown(&self) {
+        let mut g = self.shaper.lock().await;
+        tokio::task::block_in_place(|| g.remove(None));
+    }
+}
+
+#[interface(name = "org.hp.omen.Network")]
+impl NetworkService {
+    /// JSON `ShapingStatus`.
+    async fn get_shaping(&self) -> String {
+        let g = self.shaper.lock().await;
+        let st = tokio::task::block_in_place(|| g.status());
+        serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Enable / disable "reduce lag under load". Bandwidths in Mbit/s, 0 = do
+    /// not shape that direction. Returns the new status as JSON.
+    async fn set_shaping(
+        &self,
+        enabled: bool,
+        download_mbit: u32,
+        upload_mbit: u32,
+    ) -> fdo::Result<String> {
+        let cfg = ShapingConfig {
+            enabled,
+            download_mbit,
+            upload_mbit,
+        };
+        cfg.validate().map_err(fdo::Error::InvalidArgs)?;
+        cfg.save().map_err(fdo::Error::Failed)?;
+        let mut g = self.shaper.lock().await;
+        g.config = cfg;
+        let st = tokio::task::block_in_place(|| {
+            // Bandwidth changes need a fresh apply.
+            if g.applied.is_some() {
+                g.remove(None);
+            }
+            g.reconcile(default_device());
+            g.status()
+        });
+        Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    /// Records commands; answers `tc -j qdisc show` with configurable JSON.
+    struct FakeRunner {
+        log: Arc<StdMutex<Vec<String>>>,
+        /// Root qdisc kind of devices not listed in `cake_on`.
+        root_kind: String,
+        /// Devices where our CAKE is currently the root qdisc.
+        cake_on: Arc<StdMutex<Vec<String>>>,
+        all_json: String,
+        fail_on: Option<&'static str>,
+    }
+
+    impl Runner for FakeRunner {
+        fn run(&self, program: &str, a: &[String]) -> Result<String, String> {
+            let line = format!("{} {}", program, a.join(" "));
+            if a.first().map(String::as_str) == Some("-j") {
+                if a.last().map(String::as_str) != Some("root") {
+                    return Ok(self.all_json.clone());
+                }
+                let dev = &a[4];
+                let kind = if self.cake_on.lock().unwrap().contains(dev) {
+                    "cake".to_string()
+                } else {
+                    self.root_kind.clone()
+                };
+                return Ok(format!(
+                    r#"[{{"kind":"{}","handle":"0:","root":true}}]"#,
+                    kind
+                ));
+            }
+            if a.first().map(String::as_str) == Some("-V") {
+                return Ok(String::new());
+            }
+            self.log.lock().unwrap().push(line.clone());
+            if let Some(f) = self.fail_on {
+                if line.contains(f) {
+                    return Err(format!("failed: {}", line));
+                }
+            }
+            if a.len() > 4 && a[0] == "qdisc" && a[4] == "root" {
+                let dev = a[3].clone();
+                let mut on = self.cake_on.lock().unwrap();
+                if a[1] == "replace" && a.get(5).map(String::as_str) == Some("cake") {
+                    on.push(dev);
+                } else if a[1] == "del" {
+                    on.retain(|d| *d != dev);
+                }
+            }
+            Ok(String::new())
+        }
+    }
+
+    fn shaper(
+        root_kind: &str,
+        cfg: ShapingConfig,
+        fail_on: Option<&'static str>,
+    ) -> (Shaper, Arc<StdMutex<Vec<String>>>) {
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let runner = FakeRunner {
+            log: log.clone(),
+            root_kind: root_kind.to_string(),
+            cake_on: Arc::new(StdMutex::new(Vec::new())),
+            all_json: "[]".to_string(),
+            fail_on,
+        };
+        (Shaper::new(Box::new(runner), cfg, false), log)
+    }
+
+    fn on(down: u32, up: u32) -> ShapingConfig {
+        ShapingConfig {
+            enabled: true,
+            download_mbit: down,
+            upload_mbit: up,
+        }
+    }
+
+    #[test]
+    fn applies_cake_both_directions_and_removes_it() {
+        let (mut s, log) = shaper("fq_codel", on(300, 30), None);
+        s.reconcile(Some("eno1".into()));
+        assert!(s.status().active, "{:?}", s.status().error);
+        let cmds = log.lock().unwrap().clone();
+        assert_eq!(
+            cmds,
+            vec![
+                "tc qdisc replace dev eno1 root cake bandwidth 30mbit diffserv4",
+                "ip link add name omen-ifb0 type ifb",
+                "ip link set dev omen-ifb0 up",
+                "tc qdisc add dev eno1 handle ffff: ingress",
+                "tc filter add dev eno1 parent ffff: protocol all matchall action mirred egress redirect dev omen-ifb0",
+                "tc qdisc replace dev omen-ifb0 root cake bandwidth 300mbit diffserv4 ingress",
+            ]
+        );
+        log.lock().unwrap().clear();
+        s.config.enabled = false;
+        s.reconcile(Some("eno1".into()));
+        assert!(!s.status().active);
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec![
+                "tc qdisc del dev eno1 root",
+                "tc qdisc del dev eno1 ingress",
+                "ip link del omen-ifb0",
+            ]
+        );
+    }
+
+    #[test]
+    fn never_replaces_a_custom_root_qdisc() {
+        let (mut s, log) = shaper("htb", on(0, 30), None);
+        s.reconcile(Some("eno1".into()));
+        let st = s.status();
+        assert!(!st.active);
+        assert!(st.error.unwrap().contains("custom root qdisc (htb)"));
+        assert!(log.lock().unwrap().is_empty(), "nothing was changed");
+    }
+
+    #[test]
+    fn a_failed_step_rolls_back() {
+        let (mut s, log) = shaper("fq_codel", on(300, 30), Some("type ifb"));
+        s.reconcile(Some("eno1".into()));
+        let st = s.status();
+        assert!(!st.active);
+        assert!(st.error.is_some());
+        let cmds = log.lock().unwrap().clone();
+        // Egress was applied, then everything recorded is removed again.
+        assert!(cmds.contains(&"tc qdisc del dev eno1 root".to_string()));
+        assert!(cmds.contains(&"ip link del omen-ifb0".to_string()));
+    }
+
+    #[test]
+    fn moves_to_the_new_default_route_device() {
+        let (mut s, log) = shaper("fq_codel", on(0, 20), None);
+        s.reconcile(Some("eno1".into()));
+        log.lock().unwrap().clear();
+        s.reconcile(Some("wlan0".into()));
+        let cmds = log.lock().unwrap().clone();
+        assert_eq!(cmds[0], "tc qdisc del dev eno1 root");
+        assert!(cmds
+            .iter()
+            .any(|c| c.starts_with("tc qdisc replace dev wlan0 root cake")));
+        assert_eq!(s.status().device.as_deref(), Some("wlan0"));
+    }
+
+    #[test]
+    fn offline_removes_and_reports() {
+        let (mut s, _) = shaper("fq_codel", on(0, 20), None);
+        s.reconcile(Some("eno1".into()));
+        s.reconcile(None);
+        let st = s.status();
+        assert!(!st.active);
+        assert!(st.error.unwrap().contains("no default route"));
+    }
+
+    #[test]
+    fn leftover_from_a_crash_is_removed() {
+        let (mut s, log) = shaper("cake", ShapingConfig::default(), None);
+        s.remove(Some(AppliedState {
+            device: "eno1".into(),
+            egress: true,
+            ingress: true,
+        }));
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec![
+                "tc qdisc del dev eno1 root",
+                "tc qdisc del dev eno1 ingress",
+                "ip link del omen-ifb0",
+            ]
+        );
+    }
+
+    #[test]
+    fn leftover_root_is_kept_if_it_is_no_longer_our_cake() {
+        let (mut s, log) = shaper("fq_codel", ShapingConfig::default(), None);
+        s.remove(Some(AppliedState {
+            device: "eno1".into(),
+            egress: true,
+            ingress: false,
+        }));
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn config_validation() {
+        assert!(on(300, 30).validate().is_ok());
+        assert!(on(0, 0).validate().is_err());
+        assert!(on(200_000, 0).validate().is_err());
+        assert!(
+            ShapingConfig::default().validate().is_ok(),
+            "off with zeros"
+        );
+    }
+
+    #[test]
+    fn parses_tc_json() {
+        assert_eq!(
+            parse_root_kind(r#"[{"kind":"fq_codel","handle":"0:","root":true,"refcnt":2}]"#)
+                .as_deref(),
+            Some("fq_codel")
+        );
+        assert!(has_ingress(
+            r#"[{"kind":"mq","root":true},{"kind":"ingress","handle":"ffff:","parent":"ffff:fff1"}]"#
+        ));
+        assert!(!has_ingress(r#"[{"kind":"mq","root":true}]"#));
+        assert_eq!(parse_root_kind("not json"), None);
+    }
+}

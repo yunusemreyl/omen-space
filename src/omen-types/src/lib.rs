@@ -328,6 +328,37 @@ pub trait SysMon {
     fn telemetry_updated(&self, json_stats: &str) -> zbus::Result<()>;
 }
 
+// ── Network Service Proxy (#458) ──────────────────────────────────────────────
+#[proxy(
+    interface = "org.hp.omen.Network",
+    default_service = "org.hp.omen",
+    default_path = "/org/hp/omen/Network"
+)]
+pub trait Network {
+    /// JSON `ShapingStatus` of "reduce lag under load".
+    async fn get_shaping(&self) -> zbus::Result<String>;
+    /// Enable / disable shaping; bandwidths in Mbit/s, 0 = that direction off.
+    async fn set_shaping(
+        &self,
+        enabled: bool,
+        download_mbit: u32,
+        upload_mbit: u32,
+    ) -> zbus::Result<String>;
+}
+
+/// Status of "reduce lag under load", as returned by `GetShaping` / `SetShaping`.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShapingStatus {
+    pub enabled: bool,
+    pub download_mbit: u32,
+    pub upload_mbit: u32,
+    pub active: bool,
+    pub device: Option<String>,
+    pub error: Option<String>,
+    pub tools_available: bool,
+}
+
 // ── Rgb Service Proxy ─────────────────────────────────────────────────────────
 #[proxy(
     interface = "org.hp.omen.Rgb",
