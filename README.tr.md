@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.7.0-e11d48?style=flat-square" alt="Sürüm v2.7.0" />
+      <img src="https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.8.0-e11d48?style=flat-square" alt="Sürüm v2.8.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/Lisans-GPL--3.0-10b981?style=flat-square" alt="Lisans" />
@@ -131,23 +131,25 @@ sudo ./setup.sh uninstall   # Daemon, arayüz ve DKMS modüllerini temiz şekild
 
 ---
 
-## v2.7.0 Yenilikleri
+## v2.8.0 Yenilikleri
+
+- **Linux Network Booster Paketi (`#458`–`#464`, isteğe bağlı, [@EttoreCSenatore](https://github.com/EttoreCSenatore) katkısıyla):**
+  - **Ağ İzleyici ve Grafikler (`#459`):** Fiziksel bağdaştırıcılar, canlı indirme/yükleme hızları, istek üzerine ağ geçidi ve internet (`1.1.1.1`) gecikme/jitter/kayıp ölçümü (`SysMon.WatchNetwork`), 3 dakikalık Cairo geçmiş grafikleri ve `omen-cli system network`.
+  - **Yük Altında Gecikmeyi Azalt (`#460`):** `diffserv4` destekli CAKE + IFB (`omen-ifb0`) bufferbloat önleyici trafik şekillendirme, mevcut özel qdisc koruması ve otomatik geri alma/temizlik (`org.hp.omen.Network`, `omen-cli system lag-reduction`).
+  - **Oyun Trafiği Önceliği ve Otomatik Algılama (`#461`, `#464`):** İzole `inet omen_space` nftables tablosuyla oyun trafiğini (DSCP CS4 + `ctinfo`) öne alır; Steam oyunlarını (`app-steam-app*`) ve Heroic/Lutris/Hydra üzerinden Feral GameMode oyunlarını otomatik algılar, diğerleri için yetkisiz `omen-cli game-run` sarmalayıcısı sunar.
+  - **Uygulama Başına Kullanım ve Bant Genişliği Sınırları (`#462`):** `app.slice` systemd birimleriyle uygulama bazlı canlı hız takibi ve yön başına hız sınırı koyma (`omen-cli system apps` / `app-limit`).
+  - **Dual Force (`#463`):** Oyun bağlantılarını Ethernet, diğer tüm trafiği Wi-Fi üzerinden yönlendiren IPv4 politika yönlendirmesi; VPN, `rp_filter=1` ve kural/tablo çakışma korumalı (`omen-cli system dual-force`).
+- **Primax `0461:4F03` Reactive / Ripple Takılı Kalma Düzeltmesi (`#465`, `#385`, `#455`):** 1 ms HID paket aralığı, boştan anında uyanmayla birlikte hızlı yazarken 40 FPS kare zamanlaması ve sönme sonrası takılı tuş kalmaması için 120 ms önbelleksiz yenileme eklendi.
+
+---
+
+## Önceki Sürüm: v2.7.0
 
 - **Standart `/sys/class/leds` Sürücü Geçişi ve Takip İyileştirmeleri (`#419`, `#442`, `#443`):** `hp-omen-extra` klavye ve lightbar RGB denetimini 12 ms toplu WMI yazmalı `led-class-multicolor` arayüzüne taşır (`hp::kbd_backlight`, `hp::kbd_zoned_backlight-*`, `hp::lightbar-0..3`), `omen::kbd_backlight` ile KDE/GNOME parlaklık kaydırıcısını geri kazandırır, 40 ms efekt akıcılığını korur, per-key OMEN MAX lightbar yönlendirmesini düzeltir ve `8D41` per-key HID sürücü desteğini ekler (`#451`).
 - **İtalyanca (`Italiano (IT)`) Yerelleştirme ve IT Klavye Düzeni (`#454`):** [@has2903](https://github.com/has2903) katkısıyla tam `omen-gui` / `omen-overlay` İtalyanca çevirisi ve RGB Stüdyosu'nda `IT` fiziksel klavye düzeni eklendi.
 - **Etkileşimli Özel Fan Eğrisi Düzenleme (`#456`):** Performans sayfası ve özel önayar düzenleyicide çift tıklamayla nokta ekleme (2–16 nokta), sağ tıklamayla silme ve noktaları komşu sıcaklıklar arasında yatay/dikey sürükleme desteği eklendi ([@has2903](https://github.com/has2903) katkısıyla).
 - **Kanal Farkındalı Güncelleyici (`#447`, `#449`):** `setup.sh`, `install.sh`, `omen-gui` ve `omen-space-daemon` içinde `stable` (yayınlanmış sürüm etiketleri) ve `canary` (`main` commit'leri) kanallarını ayırır, güncellemeleri fork yerine `upstream`'den çeker ve yerel geliştirici etiketlerini korur.
 - **RGB, dGPU Güç, Kısayol, Simge ve Kart Düzeltmeleri (`#444`, `#445`, `#446`, `#448`, `#450`, `#452`, `#453`):** Sabit per-key `LampArray` renklerini saniyede bir yeniler (`Fn` koruması), RGB kapalıyken efekt değiştirme çökmesini ve masaüstü kapatma sonrası açılış sorununu çözer, istemci yokken NVML sorgusunu atlayarak dGPU `D3cold` uykusunu korur, Bluetooth AVRCP `KEY_PLAYCD` (`200`) yanlış OMEN tuşu tetiklemesini engeller, KDE/Breeze için `Adwaita` simge geri dönüşü ekler, Lightbar anahtar etiketini düzeltir ve OMEN 16 `8A4D` kartını doğrular.
-
----
-
-## Önceki Sürüm: v2.6.4
-
-- **`0 W` CPU PL1/PL2 ve `400 MHz` Çökmesine Karşı 3 Katmanlı Koruma (`#435`, `#439`):** `8D40`, `8D3F`, `8EDF` ve `8F21` kartlarını (`8D2F`/`8EDD`/`8EEC`/`8EEF` yanında) `0x29 / 0x00` sıfırlamasından hariç tutar, açılış ve 90 sn keep-alive `0x29` çağrılarını kaldırır, Intel MSR `0x610` (`MSR_PKG_POWER_LIMIT`) çökmesini algılayıp anında geri yükler ve daemon MSR/MMIO RAPL kurtarma korumasıyla birlikte `SetPowerLimits` sınır tutarlılığını sağlar.
-- **Cihaza Göre Dinamik Undervolt, `PL1`/`PL2` ve `TCC Offset` Sınırları (`#437`):** `boards.json` içindeki tüm 105 kart için `pl1_min_w`..`pl2_max_w` aralıkları eklendi; GPU/CPU SKU ve canlı `intel-rapl` / `TCC Offset` / `k10temp` telemetrisine göre arayüz ve daemon sınırları dinamik olarak hesaplanıp zorlanır (`PL1 <= PL2` ve AMD `CO` desteği dahil).
-- **Basitleştirilmiş Çince (`简体中文`) Yerelleştirmesi (`#436`) ve 4 Dilli README (`#438`):** [@Lusty1455](https://github.com/Lusty1455) katkısıyla tam `omen-gui` / `omen-overlay` Çince çevirisi ve senkronize **English / Türkçe / Español / 简体中文** README dosyaları eklendi.
-- **Doğrulanmış HyperX OMEN 16-ap1xxx (`8F21`, `#430`) ve `8D40` Güncellemeleri:** `8F21` için `platform_profile`, GPU Dynamic Boost, çift fan WMI, MUX ve 4 bölgeli RGB desteği eklendi; `8D40` MUX/RGB/`F.14` BIOS kayıtları güncellendi.
-- **Standart `/sys/class/leds` Klavye Desteği (`#419`, `#431`), Pil Kalan Süre Tahmini, Arayüz Toast Düzeltmesi (`#432`) ve CLI RGB İyileştirmeleri (`#433`):** Yerel `led-class-multicolor` arka ucu, yumuşatılmış şarj/deşarj kalan süre tahmini, `adw::ToastOverlay` / Pango onarımları ve `omen-cli rgb set-global` ile `fetch` düzeltmeleri eklendi.
 
 ---
 
