@@ -346,6 +346,33 @@ pub trait Network {
     ) -> zbus::Result<String>;
     /// Enable / disable game traffic priority; returns the status JSON.
     async fn set_game_priority(&self, enabled: bool) -> zbus::Result<String>;
+    /// Enable / disable per-app usage & limits; returns the status JSON.
+    async fn set_app_monitor(&self, enabled: bool) -> zbus::Result<String>;
+    /// JSON list of `AppUsage`.
+    async fn get_app_usage(&self) -> zbus::Result<String>;
+    /// Set an app's caps in kbit/s (0 = none; both 0 removes it). Returns the
+    /// `GetAppUsage` JSON.
+    async fn set_app_limit(
+        &self,
+        app: &str,
+        download_kbit: u32,
+        upload_kbit: u32,
+    ) -> zbus::Result<String>;
+}
+
+/// Per-app network usage and limits (#458 step 4), from `GetAppUsage`.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppUsage {
+    /// App ID from the desktop's systemd unit (e.g. `org.chromium.Chromium`).
+    pub app: String,
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    /// The app has a running unit right now.
+    pub running: bool,
+    /// Caps in kbit/s, 0 = none.
+    pub download_kbit: u32,
+    pub upload_kbit: u32,
 }
 
 /// Steam launch option that starts a game with network priority (#458 step 3).
@@ -368,6 +395,8 @@ pub struct ShapingStatus {
     pub game_priority: bool,
     pub games_running: u32,
     pub game_error: Option<String>,
+    /// Per-app usage & limits (#458 step 4).
+    pub app_monitor: bool,
 }
 
 // ── Rgb Service Proxy ─────────────────────────────────────────────────────────

@@ -20,6 +20,7 @@
 
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -45,6 +46,10 @@ pub struct ShapingConfig {
     /// `omen-cli game-run` so CAKE sends it first. Independent switch, but it
     /// only has an effect while shaping is on.
     pub game_priority: bool,
+    /// Per-app usage & limits (step 4).
+    pub app_monitor: bool,
+    /// Per-app caps (kbit/s); kept while the app is not running.
+    pub app_limits: Vec<crate::netapps::AppLimit>,
 }
 
 impl ShapingConfig {
@@ -54,6 +59,21 @@ impl ShapingConfig {
         }
         if self.enabled && self.download_mbit == 0 && self.upload_mbit == 0 {
             return Err("set a download and/or upload bandwidth".to_string());
+        }
+        if self.app_limits.len() > 100 {
+            return Err("at most 100 per-app limits".to_string());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for l in &self.app_limits {
+            if l.app.trim().is_empty() || l.app.len() > 200 || l.app.contains('"') {
+                return Err(format!("invalid app name {:?}", l.app));
+            }
+            if !seen.insert(l.app.as_str()) {
+                return Err(format!("duplicate limit for {}", l.app));
+            }
+            if l.download_kbit > MAX_MBIT * 1000 || l.upload_kbit > MAX_MBIT * 1000 {
+                return Err(format!("limit for {} is too high", l.app));
+            }
         }
         Ok(())
     }
@@ -303,6 +323,7 @@ pub struct ShapingStatus {
     /// Users with prioritised games running right now.
     pub games_running: u32,
     pub game_error: Option<String>,
+    pub app_monitor: bool,
 }
 
 pub struct Shaper {
@@ -315,6 +336,13 @@ pub struct Shaper {
     game_slices: Vec<crate::netprio::GameSlice>,
     game_error: Option<String>,
     cgroup_root: std::path::PathBuf,
+    /// Per-app state (step 4): units in the loaded table, app numbers, the
+    /// limits the table was built with, previous counter samples, rates.
+    app_units: Vec<crate::netapps::AppUnit>,
+    app_index: crate::netapps::AppIndex,
+    loaded_limits: Vec<crate::netapps::AppLimit>,
+    app_prev: HashMap<(u32, bool), (std::time::Instant, u64)>,
+    app_usage: Vec<omen_types::AppUsage>,
 }
 
 impl Shaper {
@@ -328,55 +356,144 @@ impl Shaper {
             game_slices: Vec::new(),
             game_error: None,
             cgroup_root: std::path::PathBuf::from("/sys/fs/cgroup"),
+            app_units: Vec::new(),
+            app_index: crate::netapps::AppIndex::default(),
+            loaded_limits: Vec::new(),
+            app_prev: HashMap::new(),
+            app_usage: Vec::new(),
         }
     }
 
-    /// Keep OMEN Space's nftables table in line with the running games.
+    /// Keep OMEN Space's nftables table in line with the running games (step
+    /// 3) and apps (step 4), and refresh per-app rates.
     pub fn reconcile_games(&mut self) {
-        let wanted = if self.config.game_priority {
+        let games = if self.config.game_priority {
             crate::netprio::find_game_slices(&self.cgroup_root)
         } else {
             Vec::new()
         };
-        if wanted == self.game_slices && self.game_error.is_none() {
-            return;
-        }
-        if wanted.is_empty() {
-            self.remove_game_rules();
-            self.game_error = None;
-            return;
-        }
-        match self.runner.run_input(
-            "nft",
-            &args(&["-f", "-"]),
-            &crate::netprio::ruleset(&wanted),
-        ) {
-            Ok(_) => {
-                info!(
-                    "netprio: prioritising games in {}",
-                    wanted
-                        .iter()
-                        .map(|s| s.path.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-                self.game_slices = wanted;
+        let apps = if self.config.app_monitor {
+            crate::netapps::find_app_units(&self.cgroup_root)
+        } else {
+            Vec::new()
+        };
+        let mut ids: Vec<String> = apps.iter().map(|a| a.app_id.clone()).collect();
+        ids.dedup();
+        self.app_index.assign(&ids);
+
+        let unchanged = games == self.game_slices
+            && apps == self.app_units
+            && self.config.app_limits == self.loaded_limits
+            && self.game_error.is_none();
+        if !unchanged {
+            if games.is_empty() && apps.is_empty() {
+                self.remove_game_rules();
                 self.game_error = None;
-            }
-            Err(e) => {
-                warn!("netprio: {}", e);
-                self.game_error = Some(e);
+            } else {
+                let extra = crate::netapps::chains(&apps, &self.app_index, &self.config.app_limits);
+                match self.runner.run_input(
+                    "nft",
+                    &args(&["-f", "-"]),
+                    &crate::netprio::ruleset(&games, &extra),
+                ) {
+                    Ok(_) => {
+                        if games != self.game_slices && !games.is_empty() {
+                            info!(
+                                "netprio: prioritising games in {}",
+                                games
+                                    .iter()
+                                    .map(|s| s.path.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                        }
+                        if apps.len() != self.app_units.len() {
+                            info!("netapps: monitoring {} app unit(s)", apps.len());
+                        }
+                        self.game_slices = games;
+                        self.app_units = apps;
+                        self.loaded_limits = self.config.app_limits.clone();
+                        // Reloading resets the counters.
+                        self.app_prev.clear();
+                        self.game_error = None;
+                    }
+                    Err(e) => {
+                        warn!("netprio: {}", e);
+                        self.game_error = Some(e);
+                    }
+                }
             }
         }
+        self.refresh_app_usage();
+    }
+
+    /// Per-app rates from the counter rules, plus configured apps not running.
+    fn refresh_app_usage(&mut self) {
+        let mut usage: BTreeMap<String, omen_types::AppUsage> = BTreeMap::new();
+        if self.config.app_monitor && !self.app_units.is_empty() {
+            let now = std::time::Instant::now();
+            let counters = self
+                .runner
+                .run(
+                    "nft",
+                    &args(&["-j", "list", "table", "inet", crate::netprio::TABLE]),
+                )
+                .map(|j| crate::netapps::parse_counters(&j))
+                .unwrap_or_default();
+            for u in &self.app_units {
+                usage
+                    .entry(u.app_id.clone())
+                    .or_insert_with(|| omen_types::AppUsage {
+                        app: u.app_id.clone(),
+                        running: true,
+                        ..Default::default()
+                    });
+            }
+            for ((n, out), bytes) in counters {
+                let prev = self.app_prev.insert((n, out), (now, bytes));
+                let r = crate::sysmon::network::rate(prev, now, bytes);
+                if let Some(e) = self.app_index.app_of(n).and_then(|a| usage.get_mut(a)) {
+                    if out {
+                        e.tx_bps = r;
+                    } else {
+                        e.rx_bps = r;
+                    }
+                }
+            }
+        }
+        if self.config.app_monitor {
+            for l in &self.config.app_limits {
+                let e = usage
+                    .entry(l.app.clone())
+                    .or_insert_with(|| omen_types::AppUsage {
+                        app: l.app.clone(),
+                        ..Default::default()
+                    });
+                e.download_kbit = l.download_kbit;
+                e.upload_kbit = l.upload_kbit;
+            }
+        }
+        let mut v: Vec<_> = usage.into_values().collect();
+        // Busiest first, then by name.
+        v.sort_by(|a, b| {
+            (b.rx_bps + b.tx_bps)
+                .partial_cmp(&(a.rx_bps + a.tx_bps))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.app.cmp(&b.app))
+        });
+        self.app_usage = v;
     }
 
     /// Delete OMEN Space's nftables table (also leftovers of a previous run).
     pub fn remove_game_rules(&mut self) {
-        if !self.game_slices.is_empty() {
-            info!("netprio: no prioritised games; removing rules");
+        if !self.game_slices.is_empty() || !self.app_units.is_empty() {
+            info!("netprio: no prioritised games or monitored apps; removing rules");
         }
         let _ = self.runner.run("nft", &crate::netprio::delete_table_args());
         self.game_slices.clear();
+        self.app_units.clear();
+        self.loaded_limits.clear();
+        self.app_prev.clear();
     }
 
     fn tools_available(&self) -> bool {
@@ -530,6 +647,7 @@ impl Shaper {
             game_priority: self.config.game_priority,
             games_running: crate::netprio::count_game_scopes(&self.cgroup_root, &self.game_slices),
             game_error: self.game_error.clone(),
+            app_monitor: self.config.app_monitor,
         }
     }
 }
@@ -574,7 +692,11 @@ impl NetworkService {
                 tokio::time::sleep(std::time::Duration::from_secs(GAME_RECHECK_SECS)).await;
                 tick += GAME_RECHECK_SECS;
                 let mut g = shaper.lock().await;
-                if g.config.game_priority || !g.game_slices.is_empty() {
+                if g.config.game_priority
+                    || g.config.app_monitor
+                    || !g.game_slices.is_empty()
+                    || !g.app_units.is_empty()
+                {
                     tokio::task::block_in_place(|| g.reconcile_games());
                 }
                 if !tick.is_multiple_of(RECHECK_SECS) || (!g.config.enabled && g.applied.is_none())
@@ -620,6 +742,8 @@ impl NetworkService {
             download_mbit,
             upload_mbit,
             game_priority: g.config.game_priority,
+            app_monitor: g.config.app_monitor,
+            app_limits: g.config.app_limits.clone(),
         };
         cfg.validate().map_err(fdo::Error::InvalidArgs)?;
         cfg.save().map_err(fdo::Error::Failed)?;
@@ -633,6 +757,51 @@ impl NetworkService {
             g.status()
         });
         Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
+    }
+
+    /// Enable / disable per-app usage & limits (step 4). Returns the status JSON.
+    async fn set_app_monitor(&self, enabled: bool) -> fdo::Result<String> {
+        let mut g = self.shaper.lock().await;
+        let mut cfg = g.config.clone();
+        cfg.app_monitor = enabled;
+        cfg.save().map_err(fdo::Error::Failed)?;
+        g.config = cfg;
+        let st = tokio::task::block_in_place(|| {
+            g.reconcile_games();
+            g.status()
+        });
+        Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
+    }
+
+    /// JSON list of per-app usage (`omen_types::AppUsage`), busiest first.
+    async fn get_app_usage(&self) -> String {
+        let g = self.shaper.lock().await;
+        serde_json::to_string(&g.app_usage).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Set an app's caps in kbit/s (0 = none; both 0 removes the entry).
+    async fn set_app_limit(
+        &self,
+        app: String,
+        download_kbit: u32,
+        upload_kbit: u32,
+    ) -> fdo::Result<String> {
+        let mut g = self.shaper.lock().await;
+        let mut cfg = g.config.clone();
+        cfg.app_limits.retain(|l| l.app != app);
+        if download_kbit > 0 || upload_kbit > 0 {
+            cfg.app_limits.push(crate::netapps::AppLimit {
+                app,
+                download_kbit,
+                upload_kbit,
+            });
+            cfg.app_limits.sort_by(|a, b| a.app.cmp(&b.app));
+        }
+        cfg.validate().map_err(fdo::Error::InvalidArgs)?;
+        cfg.save().map_err(fdo::Error::Failed)?;
+        g.config = cfg;
+        tokio::task::block_in_place(|| g.reconcile_games());
+        Ok(serde_json::to_string(&g.app_usage).unwrap_or_else(|_| "[]".to_string()))
     }
 
     /// Enable / disable game traffic priority (step 3). Returns the status JSON.
@@ -737,7 +906,7 @@ mod tests {
             enabled: true,
             download_mbit: down,
             upload_mbit: up,
-            game_priority: false,
+            ..Default::default()
         }
     }
 
@@ -888,6 +1057,54 @@ mod tests {
     }
 
     #[test]
+    fn app_rules_count_and_limit_running_apps() {
+        let (mut s, log) = shaper("fq_codel", ShapingConfig::default(), None);
+        let root = std::env::temp_dir().join(format!("omen-netapps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let apps = root.join("user.slice/user-1000.slice/user@1000.service/app.slice");
+        std::fs::create_dir_all(apps.join("app-discord-10949.scope")).unwrap();
+        s.cgroup_root = root.clone();
+        s.config.app_monitor = true;
+        s.reconcile_games();
+        let cmds = log.lock().unwrap().clone();
+        assert!(
+            cmds.iter().any(|c| c.starts_with("nft -f - <<")),
+            "{:?}",
+            cmds
+        );
+        assert_eq!(s.app_usage.len(), 1);
+        assert!(s.app_usage[0].running);
+        assert_eq!(s.app_usage[0].app, "discord");
+
+        // A limit for an app that is not running is listed; limits reload the table.
+        log.lock().unwrap().clear();
+        s.config.app_limits = vec![crate::netapps::AppLimit {
+            app: "steam".into(),
+            download_kbit: 50_000,
+            upload_kbit: 0,
+        }];
+        s.reconcile_games();
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("nft -f - <<")));
+        let steam = s.app_usage.iter().find(|u| u.app == "steam").unwrap();
+        assert!(!steam.running);
+        assert_eq!(steam.download_kbit, 50_000);
+
+        // Off: the table goes away.
+        s.config.app_monitor = false;
+        s.reconcile_games();
+        assert_eq!(
+            log.lock().unwrap().last().unwrap(),
+            "nft delete table inet omen_space"
+        );
+        assert!(s.app_usage.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn config_validation() {
         assert!(on(300, 30).validate().is_ok());
         assert!(on(0, 0).validate().is_err());
@@ -896,6 +1113,28 @@ mod tests {
             ShapingConfig::default().validate().is_ok(),
             "off with zeros"
         );
+        let mut c = ShapingConfig {
+            app_limits: vec![
+                crate::netapps::AppLimit {
+                    app: "a".into(),
+                    download_kbit: 1,
+                    upload_kbit: 0,
+                },
+                crate::netapps::AppLimit {
+                    app: "a".into(),
+                    download_kbit: 2,
+                    upload_kbit: 0,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(c.validate().is_err(), "duplicate app");
+        c.app_limits = vec![crate::netapps::AppLimit {
+            app: "x\"y".into(),
+            download_kbit: 1,
+            upload_kbit: 0,
+        }];
+        assert!(c.validate().is_err(), "quote in app name");
     }
 
     #[test]

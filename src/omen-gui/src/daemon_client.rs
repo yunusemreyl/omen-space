@@ -303,6 +303,46 @@ pub async fn set_game_priority_async(enabled: bool) -> Result<omen_types::Shapin
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
+/// Per-app usage & limits: enable / disable, returns the new status.
+pub async fn set_app_monitor_async(enabled: bool) -> Result<omen_types::ShapingStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_app_monitor(enabled)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// Per-app usage list (busiest first).
+pub async fn get_app_usage_async() -> Result<Vec<omen_types::AppUsage>, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy.get_app_usage().await.map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// Set an app's caps in kbit/s (0 = none; both 0 removes the limit).
+pub async fn set_app_limit_async(
+    app: String,
+    download_kbit: u32,
+    upload_kbit: u32,
+) -> Result<Vec<omen_types::AppUsage>, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_app_limit(&app, download_kbit, upload_kbit)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Settings backup: the daemon's settings bundle (JSON).
 pub async fn export_settings_async() -> Result<String, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;
