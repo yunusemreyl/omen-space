@@ -17,6 +17,7 @@ mod hotkey_monitor;
 mod mux;
 mod netapps;
 mod netdual;
+mod netgames;
 mod netprio;
 mod netshape;
 mod notifier;
@@ -74,6 +75,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Unprivileged GameMode watcher, spawned by this daemon as the desktop user (#410).
     if std::env::args().nth(1).as_deref() == Some(gamemode::WATCH_ARG) {
         std::process::exit(gamemode::run_watcher().await);
+    }
+    // Unprivileged helper that scopes GameMode games for the network rules (#458).
+    if std::env::args().nth(1).as_deref() == Some(netgames::HELPER_ARG) {
+        std::process::exit(netgames::run_helper().await);
     }
 
     // Only the hotkey monitor is promoted to info: its "Detected Hotkey" line is the

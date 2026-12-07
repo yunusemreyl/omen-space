@@ -715,7 +715,7 @@ pub(crate) fn dual_force_text(st: &omen_types::ShapingStatus) -> String {
             _ => out.push_str("\n  not applied yet"),
         }
         out.push_str(&format!(
-            "\n  Steam games are detected automatically; start other games with: {}",
+            "\n  Steam and GameMode games are detected automatically; start other games with: {}",
             omen_types::GAME_RUN_LAUNCH_OPTION
         ));
     }
@@ -759,7 +759,7 @@ pub(crate) fn game_priority_text(st: &omen_types::ShapingStatus) -> String {
             out.push_str("\n  note: turn on lag reduction too, or the marks have no effect");
         }
         out.push_str(&format!(
-            "\n  Steam games are detected automatically; start other games with: {}",
+            "\n  Steam and GameMode games are detected automatically; start other games with: {}",
             omen_types::GAME_RUN_LAUNCH_OPTION
         ));
     }

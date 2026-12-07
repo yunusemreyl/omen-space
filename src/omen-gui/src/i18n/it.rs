@@ -124,7 +124,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("net_lag_error", "Impossibile applicare"),
     ("net_lag_no_tools", "Non disponibile: installa iproute2 (strumenti tc e ip)"),
     ("net_game_title", "Dai priorità ai giochi"),
-    ("net_game_desc", "Invia il traffico dei giochi prima dei download e del resto del traffico. I giochi di Steam vengono rilevati automaticamente; avvia gli altri giochi con il comando qui sotto."),
+    ("net_game_desc", "Invia il traffico dei giochi prima dei download e del resto del traffico. I giochi di Steam e quelli che usano GameMode (gamemoderun o l'opzione GameMode di Lutris / Heroic) vengono rilevati automaticamente; avvia gli altri giochi con il comando qui sotto."),
     ("net_game_launch", "Altri giochi (opzione di avvio o prefisso del comando):"),
     ("net_game_running", "Attivo · {n} gioco/i con priorità in esecuzione"),
     ("net_game_needs_lag", "attiva Riduci il lag sotto carico perché abbia effetto"),
