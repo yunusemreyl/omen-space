@@ -1,5 +1,6 @@
 mod charts;
 mod drives_ui;
+mod net_apps_ui;
 mod net_chart;
 mod net_shaping_ui;
 
@@ -834,6 +835,8 @@ fn build_network_panel() -> NetPanel {
     // "Reduce lag under load" (CAKE), opt-in.
     panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     panel.append(&net_shaping_ui::build());
+    panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    panel.append(&net_apps_ui::build());
 
     NetPanel {
         panel,

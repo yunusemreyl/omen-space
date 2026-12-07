@@ -141,7 +141,7 @@ pub fn count_game_scopes(cgroup_root: &Path, slices: &[GameSlice]) -> u32 {
 /// The complete `nft -f` input that (re)creates OMEN Space's table with one
 /// rule pair per games slice. Declaring and then deleting the table first makes
 /// the replacement atomic and works whether or not it existed.
-pub fn ruleset(slices: &[GameSlice]) -> String {
+pub fn ruleset(slices: &[GameSlice], extra_chains: &str) -> String {
     let mut s = format!(
         "table inet {t}\ndelete table inet {t}\ntable inet {t} {{\n",
         t = TABLE
@@ -162,7 +162,9 @@ pub fn ruleset(slices: &[GameSlice]) -> String {
             m, GAME_DSCP, mark
         ));
     }
-    s.push_str("  }\n}\n");
+    s.push_str("  }\n");
+    s.push_str(extra_chains);
+    s.push_str("}\n");
     s
 }
 
@@ -190,7 +192,7 @@ mod tests {
             level: 4,
             inode: 7,
         };
-        let r = ruleset(&[sl]);
+        let r = ruleset(&[sl], "");
         assert!(r.starts_with("table inet omen_space\ndelete table inet omen_space\n"));
         assert!(r.contains("type filter hook output priority mangle; policy accept;"));
         assert!(r.contains(
@@ -198,7 +200,7 @@ mod tests {
         ));
         assert!(r.contains("meta nfproto ipv6 socket cgroupv2 level 4"));
         // No games: an empty chain (the table still parses).
-        assert!(ruleset(&[]).contains("policy accept;\n  }\n}"));
+        assert!(ruleset(&[], "").contains("policy accept;\n  }\n}"));
     }
 
     #[test]

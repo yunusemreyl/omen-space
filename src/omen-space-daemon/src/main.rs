@@ -15,6 +15,7 @@ mod gamemode;
 mod hid_wizard;
 mod hotkey_monitor;
 mod mux;
+mod netapps;
 mod netprio;
 mod netshape;
 mod notifier;

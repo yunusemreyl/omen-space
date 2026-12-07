@@ -48,6 +48,20 @@ pub enum SystemCommand {
         #[arg(long)]
         up: Option<u32>,
     },
+    /// Per-app network usage and limits: list (default), on or off
+    Apps {
+        #[arg(value_parser = ["status", "on", "off"], default_value = "status")]
+        action: String,
+    },
+    /// Cap an app's bandwidth (Mbit/s; 0 = no cap; both 0 removes the limit)
+    AppLimit {
+        /// App ID as listed by `omen-cli system apps`
+        app: String,
+        #[arg(long, default_value_t = 0.0)]
+        down: f64,
+        #[arg(long, default_value_t = 0.0)]
+        up: f64,
+    },
     /// Prioritise network traffic of games started with `omen-cli game-run`
     GamePriority {
         /// status (default), on or off
@@ -139,6 +153,8 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
         }
         SystemCommand::Network { seconds } => network(conn, *seconds).await?,
         SystemCommand::GamePriority { action } => game_priority(conn, action).await?,
+        SystemCommand::Apps { action } => apps(conn, action).await?,
+        SystemCommand::AppLimit { app, down, up } => app_limit(conn, app, *down, *up).await?,
         SystemCommand::LagReduction { action, down, up } => {
             lag_reduction(conn, action, *down, *up).await?
         }
@@ -702,4 +718,136 @@ pub(crate) fn game_priority_text(st: &omen_types::ShapingStatus) -> String {
         ));
     }
     out
+}
+
+fn mbit_to_kbit(v: f64) -> anyhow::Result<u32> {
+    if !(0.0..=100_000.0).contains(&v) {
+        anyhow::bail!("bandwidth must be between 0 and 100000 Mbit/s");
+    }
+    Ok((v * 1000.0).round() as u32)
+}
+
+/// `omen-cli system apps [status|on|off]`.
+async fn apps(conn: &zbus::Connection, action: &str) -> anyhow::Result<()> {
+    let proxy = omen_types::NetworkProxy::new(conn).await?;
+    if action != "status" {
+        match proxy.set_app_monitor(action == "on").await {
+            Ok(_) => {}
+            Err(zbus::Error::MethodError(_, Some(msg), _)) => anyhow::bail!("refused: {}", msg),
+            Err(_) => {
+                println!("(this daemon does not support per-app usage yet; update OMEN Space)");
+                return Ok(());
+            }
+        }
+        println!("Per-app usage & limits: {}", action);
+        if action == "off" {
+            return Ok(());
+        }
+        // Give the daemon two counter samples.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    let st: omen_types::ShapingStatus = proxy
+        .get_shaping()
+        .await
+        .ok()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    if !st.app_monitor {
+        println!("Per-app usage & limits: off (turn on with `omen-cli system apps on`)");
+        return Ok(());
+    }
+    let list: Vec<omen_types::AppUsage> =
+        serde_json::from_str(&proxy.get_app_usage().await?).unwrap_or_default();
+    print!("{}", apps_report(&list));
+    Ok(())
+}
+
+pub(crate) fn apps_report(list: &[omen_types::AppUsage]) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("\x1b[1;36m=== Per-app network usage ===\x1b[0m\n");
+    if list.is_empty() {
+        out.push_str("  no app is using the network yet\n");
+    }
+    for a in list {
+        let rates = if a.running {
+            format!(
+                "down {:>11}  up {:>11}",
+                omen_types::format_rate(a.rx_bps),
+                omen_types::format_rate(a.tx_bps)
+            )
+        } else {
+            "not running".to_string()
+        };
+        let _ = write!(out, "  {:<32} {}", a.app, rates);
+        if a.download_kbit > 0 || a.upload_kbit > 0 {
+            let _ = write!(
+                out,
+                "  [limit down {} up {}]",
+                if a.download_kbit > 0 {
+                    format!("{} kbit/s", a.download_kbit)
+                } else {
+                    "-".into()
+                },
+                if a.upload_kbit > 0 {
+                    format!("{} kbit/s", a.upload_kbit)
+                } else {
+                    "-".into()
+                }
+            );
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `omen-cli system app-limit <app> [--down Mbit] [--up Mbit]`.
+async fn app_limit(conn: &zbus::Connection, app: &str, down: f64, up: f64) -> anyhow::Result<()> {
+    let (d, u) = (mbit_to_kbit(down)?, mbit_to_kbit(up)?);
+    let proxy = omen_types::NetworkProxy::new(conn).await?;
+    let list: Vec<omen_types::AppUsage> = match proxy.set_app_limit(app, d, u).await {
+        Ok(j) => serde_json::from_str(&j).unwrap_or_default(),
+        Err(zbus::Error::MethodError(_, Some(msg), _)) => anyhow::bail!("refused: {}", msg),
+        Err(e) => return Err(e.into()),
+    };
+    if d == 0 && u == 0 {
+        println!("Removed the limit for {}", app);
+    } else {
+        println!(
+            "Limit for {} saved (down {} kbit/s, up {} kbit/s; 0 = none)",
+            app, d, u
+        );
+    }
+    print!("{}", apps_report(&list));
+    Ok(())
+}
+
+#[cfg(test)]
+mod apps_tests {
+    use super::{apps_report, mbit_to_kbit};
+
+    #[test]
+    fn report_and_units() {
+        let list = vec![
+            omen_types::AppUsage {
+                app: "discord".into(),
+                rx_bps: 2048.0,
+                tx_bps: 0.0,
+                running: true,
+                download_kbit: 8000,
+                upload_kbit: 0,
+            },
+            omen_types::AppUsage {
+                app: "steam".into(),
+                download_kbit: 50_000,
+                ..Default::default()
+            },
+        ];
+        let r = apps_report(&list);
+        assert!(r.contains("discord"));
+        assert!(r.contains("2.0 KB/s"));
+        assert!(r.contains("[limit down 8000 kbit/s up -]"));
+        assert!(r.contains("steam                            not running"));
+        assert_eq!(mbit_to_kbit(1.5).unwrap(), 1500);
+        assert!(mbit_to_kbit(-1.0).is_err());
+    }
 }
