@@ -758,6 +758,9 @@ struct NetPanel {
     throughput_chart: gtk::DrawingArea,
     latency_chart: gtk::DrawingArea,
     adapters: gtk::Box,
+    /// `(adapter name, key label, value label)` of the rows in `adapters`, so a
+    /// refresh only updates labels and rebuilds rows only when the list changes.
+    adapter_rows: RefCell<Vec<(String, gtk::Label, gtk::Label)>>,
     gateway_val: gtk::Label,
     internet_key: gtk::Label,
     internet_val: gtk::Label,
@@ -829,6 +832,7 @@ fn build_network_panel() -> NetPanel {
 
     NetPanel {
         panel,
+        adapter_rows: RefCell::new(Vec::new()),
         history,
         throughput_chart,
         latency_chart,
@@ -869,18 +873,39 @@ fn update_network_panel(net: &NetPanel, data: Option<&omen_types::NetworkTelemet
         &[&net.throughput_chart, &net.latency_chart],
     );
 
-    while let Some(child) = net.adapters.first_child() {
-        net.adapters.remove(&child);
-    }
-    if data.adapters.is_empty() {
-        let (row, _) = make_kv_row(i18n::t("net_no_adapters"), "");
-        net.adapters.append(&row);
-    }
-    for (i, a) in data.adapters.iter().enumerate() {
-        if i > 0 {
-            net.adapters
-                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    // Rebuild the rows only when the set of adapters changes; otherwise just
+    // update their labels (recreating widgets every 3 s forces a relayout of
+    // the whole page).
+    let names: Vec<String> = data.adapters.iter().map(|a| a.name.clone()).collect();
+    let same = {
+        let rows = net.adapter_rows.borrow();
+        rows.len() == names.len() && rows.iter().zip(&names).all(|(r, n)| r.0 == *n)
+    };
+    if !same || (names.is_empty() && net.adapters.first_child().is_none()) {
+        while let Some(child) = net.adapters.first_child() {
+            net.adapters.remove(&child);
         }
+        let mut rows = net.adapter_rows.borrow_mut();
+        rows.clear();
+        if data.adapters.is_empty() {
+            let (row, _) = make_kv_row(i18n::t("net_no_adapters"), "");
+            net.adapters.append(&row);
+        }
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                net.adapters
+                    .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            }
+            let (row, val) = make_kv_row(name, "");
+            let key = row
+                .first_child()
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .unwrap_or_default();
+            net.adapters.append(&row);
+            rows.push((name.clone(), key, val));
+        }
+    }
+    for (a, (_, key_lbl, val_lbl)) in data.adapters.iter().zip(net.adapter_rows.borrow().iter()) {
         let kind = match a.kind {
             omen_types::NetKind::Ethernet => i18n::t("net_ethernet"),
             omen_types::NetKind::Wifi => i18n::t("net_wifi"),
@@ -906,11 +931,13 @@ fn update_network_panel(net: &NetPanel, data: Option<&omen_types::NetworkTelemet
             }
             v
         };
-        let (row, _) = make_kv_row(&key, &value);
-        if a.default_route {
-            row.set_tooltip_text(Some(i18n::t("net_default_route")));
+        if key_lbl.label() != key {
+            key_lbl.set_label(&key);
         }
-        net.adapters.append(&row);
+        if val_lbl.label() != value {
+            val_lbl.set_label(&value);
+        }
+        key_lbl.set_tooltip_text(a.default_route.then_some(i18n::t("net_default_route")));
     }
 
     match &data.gateway {
