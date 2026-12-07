@@ -759,7 +759,7 @@ pub(crate) fn game_priority_text(st: &omen_types::ShapingStatus) -> String {
             out.push_str("\n  note: turn on lag reduction too, or the marks have no effect");
         }
         out.push_str(&format!(
-            "\n  start games with the Steam launch option: {}",
+            "\n  Steam games are detected automatically; start other games with: {}",
             omen_types::GAME_RUN_LAUNCH_OPTION
         ));
     }
