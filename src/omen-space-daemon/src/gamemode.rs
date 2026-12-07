@@ -175,8 +175,14 @@ pub fn find_session_target() -> Option<SessionTarget> {
 /// Spawn the watcher helper as the session user. `/proc/self/exe` keeps working
 /// even after an update replaced the binary on disk.
 pub fn spawn_watcher(target: &SessionTarget) -> std::io::Result<tokio::process::Child> {
+    spawn_helper(target, WATCH_ARG)
+}
+
+/// Spawn this binary as the session user with `arg` (an unprivileged helper
+/// mode), stdout piped, killed with the daemon.
+pub fn spawn_helper(target: &SessionTarget, arg: &str) -> std::io::Result<tokio::process::Child> {
     let mut cmd = tokio::process::Command::new("/proc/self/exe");
-    cmd.arg(WATCH_ARG)
+    cmd.arg(arg)
         .env_clear()
         .env("DBUS_SESSION_BUS_ADDRESS", &target.dbus_addr)
         .env("HOME", &target.home)

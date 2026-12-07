@@ -816,12 +816,15 @@ impl NetworkService {
         let shaper = self.shaper.clone();
         tokio::spawn(async move {
             let mut tick: u64 = 0;
+            // Scopes GameMode-registered games for the rules below (netgames.rs).
+            let mut games_helper = crate::netgames::HelperSupervisor::new();
             loop {
                 // Games are checked every 2 s so a starting game is prioritised
                 // quickly; the adapter / qdisc every RECHECK_SECS.
                 tokio::time::sleep(std::time::Duration::from_secs(GAME_RECHECK_SECS)).await;
                 tick += GAME_RECHECK_SECS;
                 let mut g = shaper.lock().await;
+                games_helper.ensure(g.config.game_priority || g.config.dual_force);
                 if g.config.dual_force || g.dual.is_some() {
                     tokio::task::block_in_place(|| g.reconcile_dual());
                 }
