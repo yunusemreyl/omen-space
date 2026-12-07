@@ -324,6 +324,15 @@ impl HidPerKeyBackend {
         self.invalidate_cache();
     }
 
+    /// Clear cached HID LED pages without leaving Primax per-key mode, so the
+    /// next write re-transmits a full frame without re-sending `0x09` (#385, #455).
+    pub fn clear_frame_cache(&self) {
+        if let Ok(mut guard) = self.cached_pages.lock() {
+            guard.primax = None;
+            guard.darfon = None;
+        }
+    }
+
     /// Release Primax MCU per-key software control back to native Fn presets (`0x09 0x00`),
     /// resetting the active flag and cached LED pages (#385, #411).
     pub fn release_primax_to_hw(&self) -> bool {
@@ -451,7 +460,8 @@ impl HidPerKeyBackend {
                             break;
                         }
                         if wrote_any && is_char_dev {
-                            std::thread::sleep(std::time::Duration::from_micros(350));
+                            let gap_us = if self.is_primax_mcu { 1_000 } else { 350 };
+                            std::thread::sleep(std::time::Duration::from_micros(gap_us));
                         }
                         if let Err(e) = file.write_all(pkt) {
                             warn!("Failed to write to {}: {}", path, e);
@@ -768,31 +778,23 @@ pub(crate) fn plan_primax_packets(
     }
 
     let mut out = Vec::with_capacity(10);
-    if !*mode_active || cache.is_none() {
+    if !*mode_active {
         let on_pkt = HidPerKeyBackend::build_primax_report(0x09, 0x00, 0x01, &[0x01]);
         if HidPerKeyBackend::is_primax_cmd_allowed(on_pkt[1]) {
             out.push(on_pkt);
         }
-        for pkt in &pages {
-            if HidPerKeyBackend::is_primax_cmd_allowed(pkt[1]) {
-                out.push(*pkt);
-            }
-        }
         *mode_active = true;
-        *cache = Some(pages);
-    } else if let Some(prev) = cache.as_ref() {
-        // Primax McuSDK2 latches a frame on page 8 (0x07 chunk 2); emit all 9 pages whenever any LED
-        // changes so B=0 colors and left-side updates still latch reliably, while skipping identical frames.
-        if *prev == pages {
-            return out;
-        }
-        for pkt in &pages {
-            if HidPerKeyBackend::is_primax_cmd_allowed(pkt[1]) {
-                out.push(*pkt);
-            }
-        }
-        *cache = Some(pages);
+    } else if cache.as_ref() == Some(&pages) {
+        return out;
     }
+    // Primax McuSDK2 latches a frame on page 8 (0x07 chunk 2); emit all 9 pages whenever any LED
+    // changes or the frame cache was cleared, so updates latch reliably while skipping identical frames.
+    for pkt in &pages {
+        if HidPerKeyBackend::is_primax_cmd_allowed(pkt[1]) {
+            out.push(*pkt);
+        }
+    }
+    *cache = Some(pages);
     out
 }
 
@@ -907,6 +909,22 @@ mod tests {
         let after_inv = plan_primax_packets(Some(0x4F03), &one_key, &mut cache, &mut mode_active);
         assert_eq!(after_inv.len(), 10);
         assert_eq!(after_inv[0][1], 0x09);
+
+        // 6. Clearing only the frame cache keeps mode_active and emits 9 pages without 0x09.
+        cache = None;
+        let after_clear = plan_primax_packets(Some(0x4F03), &one_key, &mut cache, &mut mode_active);
+        assert_eq!(after_clear.len(), 9);
+        assert!(after_clear.iter().all(|pkt| pkt[1] != 0x09));
+        assert_eq!(after_clear[8][1], 0x07);
+        assert_eq!(after_clear[8][2], 0x02);
+
+        // 7. Backend clear_frame_cache() clears pages while keeping primax_mode_active true.
+        let backend = HidPerKeyBackend::for_test(vec![], Some(0x4F03), true);
+        backend.primax_mode_active.store(true, Ordering::SeqCst);
+        backend.cached_pages.lock().unwrap().primax = Some([[0u8; 65]; 9]);
+        backend.clear_frame_cache();
+        assert!(backend.primax_mode_active.load(Ordering::SeqCst));
+        assert!(backend.cached_pages.lock().unwrap().primax.is_none());
     }
 
     #[test]
