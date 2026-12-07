@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.7.0-e11d48?style=flat-square" alt="版本 v2.7.0" />
+      <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.8.0-e11d48?style=flat-square" alt="版本 v2.8.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-10b981?style=flat-square" alt="许可证" />
@@ -131,23 +131,25 @@ sudo ./setup.sh uninstall   # 干净移除守护进程、界面与 DKMS 模块
 
 ---
 
-## v2.7.0 更新亮点
+## v2.8.0 更新亮点
+
+- **Linux Network Booster 网络套件（`#458`–`#464`，可选开启，由 [@EttoreCSenatore](https://github.com/EttoreCSenatore) 贡献）：**
+  - **网络监视器与历史图表（`#459`）：** 物理网卡识别、实时吞吐量、按需 ICMP 网关与互联网（`1.1.1.1`）延迟/抖动/丢包监测（`SysMon.WatchNetwork`）、3 分钟 Cairo 历史曲线与 `omen-cli system network`。
+  - **降低负载下的延迟（`#460`）：** 可选开启的 CAKE + IFB（`omen-ifb0`）抗缓冲区膨胀整形，支持 `diffserv4`、自定义 qdisc 保护及自动回滚清理（`org.hp.omen.Network`、`omen-cli system lag-reduction`）。
+  - **游戏流量优先与自动识别（`#461`、`#464`）：** 在独立的 `inet omen_space` nftables 表中标记游戏流量（DSCP CS4 + `ctinfo`）；自动识别 Steam 游戏（`app-steam-app*`）以及 Heroic/Lutris/Hydra 中使用 Feral GameMode 的游戏，并提供无特权 `omen-cli game-run` 启动包装器。
+  - **按应用用量与限速（`#462`）：** 基于 `app.slice` systemd 单元实时统计每个桌面应用的速率并支持按方向设置带宽上限（`omen-cli system apps` / `app-limit`）。
+  - **Dual Force 双链路分流（`#463`）：** 基于 IPv4 策略路由将游戏连接分流至有线以太网、其余流量分流至 Wi-Fi，并具备 VPN、`rp_filter=1` 与规则/路由表冲突防护（`omen-cli system dual-force`）。
+- **修复 Primax `0461:4F03` `Reactive` / `Ripple` 按键常亮卡死（`#465`、`#385`、`#455`）：** 将 HID 报告分包间隔调整为 1 ms，在保留静止状态即时响应的同时维持连续输入 40 FPS 节拍，并在灯效淡出全黑 120 ms 后触发一次绕过缓存的整帧刷新，避免末包丢失导致按键持续点亮。
+
+---
+
+## 历史版本：v2.7.0
 
 - **标准 `/sys/class/leds` 驱动迁移与后续优化（`#419`、`#442`、`#443`）：** 将 `hp-omen-extra` 的键盘与灯带 RGB 全面迁移至 `led-class-multicolor`（支持 12 ms WMI 合并写入），通过 `omen::kbd_backlight` 恢复 KDE/GNOME 键盘亮度滑块同步，保持 40 ms 动画帧率，修复单键背光 OMEN MAX 灯带控制，并为 `8D41` 启用单键 HID 路由（`#451`）。
 - **意大利语（`Italiano (IT)`）本地化与 IT 键盘布局（`#454`）：** 由 [@has2903](https://github.com/has2903) 贡献完整的 `omen-gui` 与 `omen-overlay` 意大利语翻译及 RGB 工作室 `IT` 物理键位布局。
 - **交互式自定义风扇曲线编辑（`#456`）：** 支持在性能页面与自定义预设编辑器中双击添加控制点（2–16 个）、右键删除控制点，以及在相邻温度点之间水平和垂直拖动（由 [@has2903](https://github.com/has2903) 贡献）。
 - **分通道更新器（`#447`、`#449`）：** 在 `setup.sh`、`install.sh`、`omen-gui` 与 `omen-space-daemon` 中严格区分 `stable`（正式发行版标签）与 `canary`（`main` 提交）更新通道，从上游仓库拉取更新并保护本地标签。
 - **RGB、独立显卡功耗、热键、图标与机型修复（`#444`、`#445`、`#446`、`#448`、`#450`、`#452`、`#453`）：** 每秒定期刷新静态单键颜色，修复关闭背光状态下切换灯效崩溃及桌面息屏后重启不亮问题，无客户端连接时跳过 NVML 轮询以维持 `D3cold` 休眠，屏蔽蓝牙 AVRCP 耳机 `KEY_PLAYCD`（`200`）误触发 OMEN 键，为 KDE/Breeze 添加 `Adwaita` 图标回退并替换无效图标名，修正灯带开关文案，并完成 OMEN 16 `8A4D` 主板认证。
-
----
-
-## 历史版本：v2.6.4
-
-- **`0 W` CPU PL1/PL2 与 `400 MHz` 锁频三层防护与自动恢复（`#435`、`#439`）：** 将 `8D40`、`8D3F`、`8EDF` 与 `8F21`（连同 `8D2F`/`8EDD`/`8EEC`/`8EEF`）排除出固件 `0x29 / 0x00` 默认功耗墙重置，移除启动初始化和 90 秒风扇保活中的 `0x29 / 0x00` 调用，新增 Intel `MSR_PKG_POWER_LIMIT`（`0x610`）崩溃自动回滚与锁存机制，并在守护进程中持续巡检 MSR 与 MMIO RAPL 域及对齐 `SetPowerLimits` 校验边界。
-- **按硬件设备自适应的降压、`PL1`/`PL2` 与 `TCC Offset` 滑块范围（`#437`）：** 为 `boards.json` 中全部 105 款机型配置功耗限幅，结合主板档案、CPU 型号与实时 `intel-rapl` / `TCC Offset` / `k10temp` 遥测动态限定界面与守护进程范围（含 `PL1 <= PL2` 联动与 AMD `CO` 单位）。
-- **简体中文界面（`#436`）与四语种 README（`#438`）：** 由 [@Lusty1455](https://github.com/Lusty1455) 贡献完整的 `omen-gui` 与 `omen-overlay` 简体中文翻译，并提供 **English / Türkçe / Español / 简体中文** 同步文档。
-- **已验证 HyperX OMEN 16-ap1xxx（`8F21`，`#430`）与 `8D40` 更新：** 为 `8F21` 启用 `platform_profile`、GPU Dynamic Boost、双风扇 WMI、MUX 与四区 RGB，并完善 `8D40` MUX/RGB/`F.14` BIOS 档案。
-- **标准 `/sys/class/leds` 键盘后端（`#419`、`#431`）、电池剩余时间估算、界面弹窗修复（`#432`）与 CLI RGB 修复（`#433`）：** 支持标准 `led-class-multicolor` 与 `uleds` 自动让位，新增充放电剩余时间估算、GUI `ToastOverlay` 与 Pango 转义修复及 `omen-cli rgb set-global` / `fetch` 参数修正。
 
 ---
 

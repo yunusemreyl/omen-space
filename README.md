@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v2.7.0-e11d48?style=flat-square" alt="Release v2.7.0" />
+      <img src="https://img.shields.io/badge/Release-v2.8.0-e11d48?style=flat-square" alt="Release v2.8.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPL--3.0-10b981?style=flat-square" alt="License" />
@@ -131,7 +131,19 @@ sudo ./setup.sh uninstall   # Remove daemon, UI, and DKMS modules cleanly
 
 ---
 
-## What's New in v2.7.0
+## What's New in v2.8.0
+
+- **Linux Network Booster Suite (`#458`–`#464`, opt-in, contributed by [@EttoreCSenatore](https://github.com/EttoreCSenatore)):**
+  - **Network Monitor & Graphs (`#459`):** Physical adapters, live throughput, on-demand ICMP gateway/internet (`1.1.1.1`) latency/jitter/loss (`SysMon.WatchNetwork`), 3-minute Cairo history charts, and `omen-cli system network`.
+  - **Reduce Lag Under Load (`#460`):** Opt-in CAKE + IFB (`omen-ifb0`) anti-bufferbloat shaping with `diffserv4`, custom-qdisc protection, and automatic rollback/cleanup (`org.hp.omen.Network`, `omen-cli system lag-reduction`).
+  - **Game Traffic Priority & Automatic Detection (`#461`, `#464`):** Prioritises game traffic (DSCP CS4 + `ctinfo`) in an isolated `inet omen_space` nftables table; automatically detects Steam games (`app-steam-app*`) and Feral GameMode games from Heroic/Lutris/Hydra, plus an unprivileged `omen-cli game-run` wrapper fallback.
+  - **Per-App Usage & Bandwidth Limits (`#462`):** Live per-app rates via `app.slice` systemd units with configurable per-direction bandwidth caps (`omen-cli system apps` / `app-limit`).
+  - **Dual Force (`#463`):** IPv4 policy routing sending game connections over Ethernet and all other traffic over Wi-Fi, with VPN, `rp_filter=1`, and rule/table conflict safeguards (`omen-cli system dual-force`).
+- **Primax `0461:4F03` Reactive / Ripple Stuck-Key Fix (`#465`, `#385`, `#455`):** 1 ms HID chunk pacing, 40 FPS active typing pacing with instant wake from idle, and a 120 ms post-fade cache-bypassing settle refresh so faded keys never stay stuck lit.
+
+---
+
+## Previously in v2.7.0
 
 - **Standard `/sys/class/leds` Driver Migration & Follow-ups (`#419`, `#442`, `#443`):** Migrates `hp-omen-extra` keyboard & lightbar RGB to `led-class-multicolor` (`hp::kbd_backlight`, `hp::kbd_zoned_backlight-{left,center,right,wasd}`, `hp::lightbar-0..3`) with 12 ms batched WMI flushes, restores KDE/GNOME keyboard brightness slider sync via `omen::kbd_backlight`, keeps 40 ms animation cadence, fixes per-key OMEN MAX (`8D88`/`8D42`/`8E9A`) lightbar routing, and updates `8D41` per-key HID driver gating (`#451`).
 - **Italian (`Italiano (IT)`) Localization & IT Keyboard Layout (`#454`):** Full `omen-gui` and `omen-overlay` Italian translations plus an `IT` physical keyboard layout in RGB Studio (contributed by [@has2903](https://github.com/has2903)).
@@ -148,16 +160,6 @@ sudo ./setup.sh uninstall   # Remove daemon, UI, and DKMS modules cleanly
 - **Simplified Chinese (`简体中文 (ZH)`) Localization (`#436`) & 4-Language READMEs (`#438`):** Full `omen-gui` & `omen-overlay` translations contributed by [@Lusty1455](https://github.com/Lusty1455), alongside synchronized **English / Türkçe / Español / 简体中文** README documentation.
 - **Verified HyperX OMEN 16-ap1xxx (`8F21`, `#430`) & `8D40` Updates:** Adds `8F21` (`driver/hp-wmi.c` + `boards.json`) with `platform_profile`, Dynamic Boost (`gpu_tgp`/`gpu_ppab`), dual-fan WMI, MUX, and 4-zone RGB support, and updates `8D40` MUX/RGB/`F.14` BIOS metadata.
 - **`/sys/class/leds` Keyboard Backend (`#419`, `#431`), Battery Time Remaining, GUI Toasts (`#432`) & CLI RGB Fixes (`#433`):** Adds `led-class-multicolor` keyboard support with automatic `uleds` yield, smoothed `time_to_empty_min` / `time_to_full_min` battery estimates, `adw::ToastOverlay` + Pango fixes in `omen-gui`, and optional/preserved flags in `omen-cli rgb set-global` & `fetch`.
-
----
-
-## Previously in v2.6.3
-
-- **Left-Sidebar Update Notification (`#427`):** `omen-gui` checks GitHub updates asynchronously in the background and surfaces a quiet notification in the left sidebar whenever a new version or commit is published; clicking navigates directly to **Settings → Updates** and syncs across manual refreshes, post-update completion, and language switches (TR/EN/ES/ZH).
-- **Settings Backup & Restore (`#420`, `#421`):** Export and import all daemon settings, GUI preferences, and fan/keyboard presets in one JSON file via **Settings → Backup & Restore**, `omen-cli system export-settings|import-settings`, or D-Bus `org.hp.omen.Settings`, with schema validation, CPU/board gating for tuning, and atomic pre-import backups.
-- **Feral GameMode Trigger & App Profile Fixes (`#410`, `#413`, `#414`):** Automatically switches power profile and fan mode while games run under `gamemoded` (`omen-space-daemon --gamemode-watch`, `omen-cli power gamemode`, PPD governor conflict protection) and fixes App Profile `"Eco"` / fan mode label mapping.
-- **Driver Safety Guard, Updater Repair, `uleds` Sync & Battery `hold` Fallback (`#405`–`#408`):** Build-first kernel driver upgrades with **Settings → Updates → Repair**, `uleds` desktop keyboard backlight sync, live `cTGP`/`Boost` reporting in `omen-cli fetch`, and safe `auto` shutdown fallback when `hold` (`0x2B`) is rejected.
-- **`8EDD` 0W PL1/PL2 & `platform-profile` Fix, `8D88` Startup Optimization, `88F7` / `8C2F` Boards, AMD dGPU & RGB Fixes (`#404`, `#409`, `#412`, `#415`, `#416`, `#428`):** Prevents `8EDD`/`8EEC`/`8EEF` `0x29`/`0x00` 0W CPU caps, skips directory `platform-profile` nodes, caches battery capability & GUI specs (`8D88` ~18 s startup fix), verifies OMEN `88F7` and Victus `8C2F`, detects discrete AMD GPUs safely without waking D3cold, and fixes Reactive retry, Primax `hw_effects` release, and `Starlight`/`Raindrop`/`Ripple` patterns.
 
 ---
 
