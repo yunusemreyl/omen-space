@@ -48,6 +48,12 @@ pub enum SystemCommand {
         #[arg(long)]
         up: Option<u32>,
     },
+    /// Prioritise network traffic of games started with `omen-cli game-run`
+    GamePriority {
+        /// status (default), on or off
+        #[arg(value_parser = ["status", "on", "off"], default_value = "status")]
+        action: String,
+    },
     /// Show network adapters (throughput, link) and latency to the gateway and internet
     Network {
         /// Seconds to sample before printing (latency pings start on request)
@@ -132,6 +138,7 @@ pub async fn handle(cmd: &SystemCommand, conn: &Connection) -> Result<()> {
             println!("Response: {}", res);
         }
         SystemCommand::Network { seconds } => network(conn, *seconds).await?,
+        SystemCommand::GamePriority { action } => game_priority(conn, action).await?,
         SystemCommand::LagReduction { action, down, up } => {
             lag_reduction(conn, action, *down, *up).await?
         }
@@ -651,4 +658,48 @@ mod lag_reduction_tests {
         };
         assert!(lag_reduction_text(&err).contains("not applied: eno1 already has"));
     }
+}
+
+/// `omen-cli system game-priority [status|on|off]`.
+async fn game_priority(conn: &zbus::Connection, action: &str) -> anyhow::Result<()> {
+    let proxy = omen_types::NetworkProxy::new(conn).await?;
+    let json = if action == "status" {
+        proxy.get_shaping().await
+    } else {
+        proxy.set_game_priority(action == "on").await
+    };
+    let st: omen_types::ShapingStatus = match json {
+        Ok(j) => serde_json::from_str(&j).unwrap_or_default(),
+        Err(zbus::Error::MethodError(_, Some(msg), _)) => anyhow::bail!("refused: {}", msg),
+        Err(_) => {
+            println!("(this daemon does not support game priority yet; update OMEN Space)");
+            return Ok(());
+        }
+    };
+    println!("{}", game_priority_text(&st));
+    Ok(())
+}
+
+pub(crate) fn game_priority_text(st: &omen_types::ShapingStatus) -> String {
+    let mut out = format!(
+        "Game priority: {}",
+        if st.game_priority { "on" } else { "off" }
+    );
+    if st.game_priority {
+        out.push_str(&format!(
+            "\n  prioritised games running: {}",
+            st.games_running
+        ));
+        if let Some(ref e) = st.game_error {
+            out.push_str(&format!("\n  not applied: {}", e));
+        }
+        if !st.enabled {
+            out.push_str("\n  note: turn on lag reduction too, or the marks have no effect");
+        }
+        out.push_str(&format!(
+            "\n  Steam games are detected automatically; start other games with: {}",
+            omen_types::GAME_RUN_LAUNCH_OPTION
+        ));
+    }
+    out
 }

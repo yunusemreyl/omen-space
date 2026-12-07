@@ -31,7 +31,8 @@ pub const IFB_DEV: &str = "omen-ifb0";
 const MAX_MBIT: u32 = 100_000;
 /// Root qdiscs the kernel installs by itself; anything else is the user's.
 const DEFAULT_ROOT_KINDS: &[&str] = &["fq_codel", "mq", "noqueue", "pfifo_fast", "fq"];
-const RECHECK_SECS: u64 = 15;
+const RECHECK_SECS: u64 = 16;
+const GAME_RECHECK_SECS: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -40,6 +41,10 @@ pub struct ShapingConfig {
     /// 0 = do not shape that direction.
     pub download_mbit: u32,
     pub upload_mbit: u32,
+    /// Game traffic priority (step 3): mark the traffic of games started with
+    /// `omen-cli game-run` so CAKE sends it first. Independent switch, but it
+    /// only has an effect while shaping is on.
+    pub game_priority: bool,
 }
 
 impl ShapingConfig {
@@ -87,6 +92,8 @@ pub struct AppliedState {
 /// Runs a tool; returns stdout or an error message. Abstracted for tests.
 pub trait Runner: Send + Sync {
     fn run(&self, program: &str, args: &[String]) -> Result<String, String>;
+    /// Same, with `input` on stdin (`nft -f -`).
+    fn run_input(&self, program: &str, args: &[String], input: &str) -> Result<String, String>;
 }
 
 pub struct SystemRunner;
@@ -96,6 +103,35 @@ impl Runner for SystemRunner {
         let out = std::process::Command::new(program)
             .args(args)
             .output()
+            .map_err(|e| format!("{}: {}", program, e))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        } else {
+            Err(format!(
+                "{} {}: {}",
+                program,
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+
+    fn run_input(&self, program: &str, args: &[String], input: &str) -> Result<String, String> {
+        use std::io::Write;
+        let mut child = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {}", program, e))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(input.as_bytes())
+                .map_err(|e| format!("{}: {}", program, e))?;
+        }
+        let out = child
+            .wait_with_output()
             .map_err(|e| format!("{}: {}", program, e))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).to_string())
@@ -164,9 +200,30 @@ pub fn apply_commands(dev: &str, cfg: &ShapingConfig) -> Vec<(&'static str, Vec<
         ));
         cmds.push((
             "tc",
+            // `ctinfo` copies the DSCP stored in the connection mark (game
+            // traffic priority, step 3) onto incoming packets before they reach
+            // CAKE on the IFB; without such a mark it changes nothing.
             args(&[
-                "filter", "add", "dev", dev, "parent", "ffff:", "protocol", "all", "matchall",
-                "action", "mirred", "egress", "redirect", "dev", IFB_DEV,
+                "filter",
+                "add",
+                "dev",
+                dev,
+                "parent",
+                "ffff:",
+                "protocol",
+                "all",
+                "matchall",
+                "action",
+                "ctinfo",
+                "dscp",
+                "0xfc000000",
+                "0x01000000",
+                "action",
+                "mirred",
+                "egress",
+                "redirect",
+                "dev",
+                IFB_DEV,
             ]),
         ));
         cmds.push((
@@ -242,6 +299,10 @@ pub struct ShapingStatus {
     pub device: Option<String>,
     pub error: Option<String>,
     pub tools_available: bool,
+    pub game_priority: bool,
+    /// Users with prioritised games running right now.
+    pub games_running: u32,
+    pub game_error: Option<String>,
 }
 
 pub struct Shaper {
@@ -250,6 +311,10 @@ pub struct Shaper {
     applied: Option<AppliedState>,
     error: Option<String>,
     persist: bool,
+    /// Games slices the current nftables table matches (step 3).
+    game_slices: Vec<crate::netprio::GameSlice>,
+    game_error: Option<String>,
+    cgroup_root: std::path::PathBuf,
 }
 
 impl Shaper {
@@ -260,7 +325,58 @@ impl Shaper {
             applied: None,
             error: None,
             persist,
+            game_slices: Vec::new(),
+            game_error: None,
+            cgroup_root: std::path::PathBuf::from("/sys/fs/cgroup"),
         }
+    }
+
+    /// Keep OMEN Space's nftables table in line with the running games.
+    pub fn reconcile_games(&mut self) {
+        let wanted = if self.config.game_priority {
+            crate::netprio::find_game_slices(&self.cgroup_root)
+        } else {
+            Vec::new()
+        };
+        if wanted == self.game_slices && self.game_error.is_none() {
+            return;
+        }
+        if wanted.is_empty() {
+            self.remove_game_rules();
+            self.game_error = None;
+            return;
+        }
+        match self.runner.run_input(
+            "nft",
+            &args(&["-f", "-"]),
+            &crate::netprio::ruleset(&wanted),
+        ) {
+            Ok(_) => {
+                info!(
+                    "netprio: prioritising games in {}",
+                    wanted
+                        .iter()
+                        .map(|s| s.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                self.game_slices = wanted;
+                self.game_error = None;
+            }
+            Err(e) => {
+                warn!("netprio: {}", e);
+                self.game_error = Some(e);
+            }
+        }
+    }
+
+    /// Delete OMEN Space's nftables table (also leftovers of a previous run).
+    pub fn remove_game_rules(&mut self) {
+        if !self.game_slices.is_empty() {
+            info!("netprio: no prioritised games; removing rules");
+        }
+        let _ = self.runner.run("nft", &crate::netprio::delete_table_args());
+        self.game_slices.clear();
     }
 
     fn tools_available(&self) -> bool {
@@ -411,6 +527,9 @@ impl Shaper {
             device: self.applied.as_ref().map(|a| a.device.clone()),
             error: self.error.clone(),
             tools_available: self.tools_available(),
+            game_priority: self.config.game_priority,
+            games_running: crate::netprio::count_game_scopes(&self.cgroup_root, &self.game_slices),
+            game_error: self.game_error.clone(),
         }
     }
 }
@@ -430,7 +549,10 @@ impl NetworkService {
             if leftover.is_some() {
                 shaper.remove(leftover);
             }
+            // Our nftables table is never meant to outlive the daemon.
+            shaper.remove_game_rules();
             shaper.reconcile(default_device());
+            shaper.reconcile_games();
             shaper
         })
         .await
@@ -445,10 +567,18 @@ impl NetworkService {
     pub fn start_monitor(&self) {
         let shaper = self.shaper.clone();
         tokio::spawn(async move {
+            let mut tick: u64 = 0;
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(RECHECK_SECS)).await;
+                // Games are checked every 2 s so a starting game is prioritised
+                // quickly; the adapter / qdisc every RECHECK_SECS.
+                tokio::time::sleep(std::time::Duration::from_secs(GAME_RECHECK_SECS)).await;
+                tick += GAME_RECHECK_SECS;
                 let mut g = shaper.lock().await;
-                if !g.config.enabled && g.applied.is_none() {
+                if g.config.game_priority || !g.game_slices.is_empty() {
+                    tokio::task::block_in_place(|| g.reconcile_games());
+                }
+                if !tick.is_multiple_of(RECHECK_SECS) || (!g.config.enabled && g.applied.is_none())
+                {
                     continue;
                 }
                 let dev = default_device();
@@ -460,7 +590,10 @@ impl NetworkService {
     /// Remove shaping on daemon shutdown (it is re-applied on the next start).
     pub async fn shutdown(&self) {
         let mut g = self.shaper.lock().await;
-        tokio::task::block_in_place(|| g.remove(None));
+        tokio::task::block_in_place(|| {
+            g.remove(None);
+            g.remove_game_rules();
+        });
     }
 }
 
@@ -481,14 +614,15 @@ impl NetworkService {
         download_mbit: u32,
         upload_mbit: u32,
     ) -> fdo::Result<String> {
+        let mut g = self.shaper.lock().await;
         let cfg = ShapingConfig {
             enabled,
             download_mbit,
             upload_mbit,
+            game_priority: g.config.game_priority,
         };
         cfg.validate().map_err(fdo::Error::InvalidArgs)?;
         cfg.save().map_err(fdo::Error::Failed)?;
-        let mut g = self.shaper.lock().await;
         g.config = cfg;
         let st = tokio::task::block_in_place(|| {
             // Bandwidth changes need a fresh apply.
@@ -496,6 +630,20 @@ impl NetworkService {
                 g.remove(None);
             }
             g.reconcile(default_device());
+            g.status()
+        });
+        Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
+    }
+
+    /// Enable / disable game traffic priority (step 3). Returns the status JSON.
+    async fn set_game_priority(&self, enabled: bool) -> fdo::Result<String> {
+        let mut g = self.shaper.lock().await;
+        let mut cfg = g.config.clone();
+        cfg.game_priority = enabled;
+        cfg.save().map_err(fdo::Error::Failed)?;
+        g.config = cfg;
+        let st = tokio::task::block_in_place(|| {
+            g.reconcile_games();
             g.status()
         });
         Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
@@ -519,6 +667,16 @@ mod tests {
     }
 
     impl Runner for FakeRunner {
+        fn run_input(&self, program: &str, a: &[String], input: &str) -> Result<String, String> {
+            self.log.lock().unwrap().push(format!(
+                "{} {} <<{}",
+                program,
+                a.join(" "),
+                input.lines().count()
+            ));
+            Ok(String::new())
+        }
+
         fn run(&self, program: &str, a: &[String]) -> Result<String, String> {
             let line = format!("{} {}", program, a.join(" "));
             if a.first().map(String::as_str) == Some("-j") {
@@ -579,6 +737,7 @@ mod tests {
             enabled: true,
             download_mbit: down,
             upload_mbit: up,
+            game_priority: false,
         }
     }
 
@@ -595,7 +754,7 @@ mod tests {
                 "ip link add name omen-ifb0 type ifb",
                 "ip link set dev omen-ifb0 up",
                 "tc qdisc add dev eno1 handle ffff: ingress",
-                "tc filter add dev eno1 parent ffff: protocol all matchall action mirred egress redirect dev omen-ifb0",
+                "tc filter add dev eno1 parent ffff: protocol all matchall action ctinfo dscp 0xfc000000 0x01000000 action mirred egress redirect dev omen-ifb0",
                 "tc qdisc replace dev omen-ifb0 root cake bandwidth 300mbit diffserv4 ingress",
             ]
         );
@@ -687,6 +846,45 @@ mod tests {
             ingress: false,
         }));
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn game_rules_follow_running_games() {
+        let (mut s, log) = shaper("fq_codel", ShapingConfig::default(), None);
+        let root = std::env::temp_dir().join(format!("omen-netprio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mgr = root.join("user.slice/user-1000.slice/user@1000.service");
+        std::fs::create_dir_all(&mgr).unwrap();
+        s.cgroup_root = root.clone();
+
+        // Off: nothing is loaded even if a game runs.
+        std::fs::create_dir_all(mgr.join(crate::netprio::SLICE_NAME)).unwrap();
+        s.reconcile_games();
+        assert!(log.lock().unwrap().is_empty());
+
+        // On with a running game: the table is loaded once.
+        std::fs::create_dir_all(
+            mgr.join(crate::netprio::SLICE_NAME)
+                .join("omen-game-7.scope"),
+        )
+        .unwrap();
+        s.config.game_priority = true;
+        s.reconcile_games();
+        s.reconcile_games();
+        let cmds = log.lock().unwrap().clone();
+        assert_eq!(cmds.len(), 1, "{:?}", cmds);
+        assert!(cmds[0].starts_with("nft -f - <<"));
+        assert_eq!(s.status().games_running, 1);
+
+        // The slice is gone (systemd stopped it): the table is deleted.
+        std::fs::remove_dir_all(mgr.join(crate::netprio::SLICE_NAME)).unwrap();
+        s.reconcile_games();
+        assert_eq!(
+            log.lock().unwrap().last().unwrap(),
+            "nft delete table inet omen_space"
+        );
+        assert_eq!(s.status().games_running, 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

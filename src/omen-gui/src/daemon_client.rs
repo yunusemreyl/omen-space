@@ -290,6 +290,19 @@ pub async fn set_shaping_async(
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
+/// Game traffic priority: enable / disable, returns the new status.
+pub async fn set_game_priority_async(enabled: bool) -> Result<omen_types::ShapingStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::NetworkProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_game_priority(enabled)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Settings backup: the daemon's settings bundle (JSON).
 pub async fn export_settings_async() -> Result<String, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;

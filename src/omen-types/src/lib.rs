@@ -344,7 +344,16 @@ pub trait Network {
         download_mbit: u32,
         upload_mbit: u32,
     ) -> zbus::Result<String>;
+    /// Enable / disable game traffic priority; returns the status JSON.
+    async fn set_game_priority(&self, enabled: bool) -> zbus::Result<String>;
 }
+
+/// Wrapper / command prefix that starts a non-Steam game with network priority
+/// (#458 step 3), e.g. Heroic's "wrapper command" or Lutris' "command prefix".
+/// Steam games are recognised without it.
+pub const GAME_RUN_LAUNCH_OPTION: &str = "omen-cli game-run";
+/// User slice the `omen-cli game-run` wrapper puts games in.
+pub const GAME_SLICE: &str = "omen_games.slice";
 
 /// Status of "reduce lag under load", as returned by `GetShaping` / `SetShaping`.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -357,6 +366,10 @@ pub struct ShapingStatus {
     pub device: Option<String>,
     pub error: Option<String>,
     pub tools_available: bool,
+    /// Game traffic priority (#458 step 3).
+    pub game_priority: bool,
+    pub games_running: u32,
+    pub game_error: Option<String>,
 }
 
 // ── Rgb Service Proxy ─────────────────────────────────────────────────────────
