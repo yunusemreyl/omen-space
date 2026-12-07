@@ -315,6 +315,60 @@ pub(crate) fn target_frame_ms(
     }
 }
 
+const INTERACTIVE_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// Tracks whether a Primax interactive effect (`reactive` / `ripple`) needs one
+/// cache-bypassing all-off refresh after fading to black, so a dropped final
+/// HID write cannot leave a key stuck lit (#385, #455).
+#[derive(Default)]
+pub(crate) struct InteractiveSettle {
+    needs_settle: bool,
+    due_at: Option<std::time::Instant>,
+}
+
+impl InteractiveSettle {
+    pub(crate) fn reset(&mut self) {
+        self.needs_settle = false;
+        self.due_at = None;
+    }
+
+    pub(crate) fn step(&mut self, now: std::time::Instant, all_black: bool) -> bool {
+        if !all_black {
+            self.needs_settle = true;
+            self.due_at = None;
+            return false;
+        }
+        if !self.needs_settle {
+            return false;
+        }
+        match self.due_at {
+            None => {
+                self.due_at = Some(now + INTERACTIVE_SETTLE_DELAY);
+                false
+            }
+            Some(due) if now >= due => {
+                self.needs_settle = false;
+                self.due_at = None;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    pub(crate) fn rearm_after_failure(&mut self, now: std::time::Instant) {
+        self.needs_settle = true;
+        self.due_at = Some(now + INTERACTIVE_SETTLE_DELAY);
+    }
+
+    pub(crate) fn due_at(&self) -> Option<std::time::Instant> {
+        self.due_at
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.needs_settle || self.due_at.is_some()
+    }
+}
+
 pub(crate) fn static_colors_for_per_key(
     colors: &[String],
     brightness: u32,
@@ -596,6 +650,7 @@ impl RgbService {
         let mut last_frame_at = std::time::Instant::now();
         let mut recent_keys: Vec<(f64, f64, f64)> = Vec::with_capacity(32);
         let mut last_uleds_level: Option<u32> = None;
+        let mut interactive_settle = InteractiveSettle::default();
         // Static per-key modes are written once; the keyboard firmware can then
         // overwrite them on its own (e.g. holding Fn lights only the Fn keys and
         // the previous colours never come back). Fn alone produces no HID or WMI
@@ -790,6 +845,7 @@ impl RgbService {
                 last_sysfs_rgb = None;
                 last_sysfs_zones = 0;
                 mcu_sig = None;
+                interactive_settle.reset();
             }
             if snap.dirty_lightbar {
                 last_lightbar_rgb = None;
@@ -800,6 +856,7 @@ impl RgbService {
                 last_lamp_rgb = None;
                 last_sysfs_rgb = None;
                 last_sysfs_zones = 0;
+                interactive_settle.reset();
                 if let Some(cfg) = snap.save_config {
                     let _ = tokio::task::spawn_blocking(move || cfg.save()).await;
                 }
@@ -862,6 +919,9 @@ impl RgbService {
 
             let is_interactive =
                 kb_streaming && has_per_key && (mode_str == "reactive" || mode_str == "ripple");
+            if !is_interactive || !is_primax_mcu {
+                interactive_settle.reset();
+            }
 
             recent_keys.clear();
             if is_interactive {
@@ -876,6 +936,7 @@ impl RgbService {
 
             type SysfsZonesFrame = ([(u8, u8, u8); 8], usize);
             let mut per_key_to_write: Option<[(u8, u8, u8); 104]> = None;
+            let mut force_primax_refresh = false;
             let mut lamp_to_write: Option<LampFrameCache> = None;
             let mut sysfs_to_write: Option<SysfsZonesFrame> = None;
 
@@ -916,9 +977,14 @@ impl RgbService {
                             scaler,
                             &recent_keys,
                         );
-                        if last_per_key_rgb.as_ref() != Some(&rgb_frame) {
+                        let all_black = rgb_frame.iter().all(|&c| c == (0, 0, 0));
+                        let settle_due = is_interactive
+                            && is_primax_mcu
+                            && interactive_settle.step(frame_start, all_black);
+                        if settle_due || last_per_key_rgb.as_ref() != Some(&rgb_frame) {
                             per_key_to_write = Some(rgb_frame);
                             last_per_key_rgb = Some(rgb_frame);
+                            force_primax_refresh = settle_due;
                         }
                         last_lamp_rgb = None;
                     }
@@ -1066,6 +1132,9 @@ impl RgbService {
                         true
                     };
                     let per_key_ok = if let Some(frame) = per_key_to_write {
+                        if force_primax_refresh {
+                            hid_per_key.clear_frame_cache();
+                        }
                         hid_per_key.write_per_key_colors(&frame)
                     } else {
                         true
@@ -1090,6 +1159,9 @@ impl RgbService {
                         }
                         if !per_key_ok {
                             last_per_key_rgb = None;
+                            if force_primax_refresh {
+                                interactive_settle.rearm_after_failure(std::time::Instant::now());
+                            }
                         }
                         if let Some(sig) = sent_sig {
                             mcu_sig = Some(sig);
@@ -1102,12 +1174,16 @@ impl RgbService {
                     Err(_) => {
                         last_lamp_rgb = None;
                         last_per_key_rgb = None;
+                        if force_primax_refresh {
+                            interactive_settle.rearm_after_failure(std::time::Instant::now());
+                        }
                     }
                 }
             }
 
             let interactive_idle = is_interactive
                 && recent_keys_empty
+                && !interactive_settle.pending()
                 && if is_lamparray {
                     last_lamp_rgb
                         .as_ref()
@@ -1138,13 +1214,21 @@ impl RgbService {
                     has_per_key && kb_streaming,
                     snap.hw_has_all_zones,
                 );
-                let deadline = tokio::time::Instant::from_std(
-                    frame_start + std::time::Duration::from_millis(target_ms),
-                );
+                let wake_at =
+                    if is_interactive && is_primax_mcu && recent_keys_empty && !lb_streaming {
+                        interactive_settle.due_at().unwrap_or_else(|| {
+                            frame_start + std::time::Duration::from_millis(target_ms)
+                        })
+                    } else {
+                        frame_start + std::time::Duration::from_millis(target_ms)
+                    };
+                let deadline = tokio::time::Instant::from_std(wake_at);
+                let wake_on_key =
+                    is_interactive && (!is_primax_mcu || interactive_settle.due_at().is_some());
                 tokio::select! {
                     _ = tokio::time::sleep_until(deadline) => {}
                     _ = wakeup.notified() => {}
-                    _ = snap.wakeup_handle.notified(), if is_interactive => {}
+                    _ = snap.wakeup_handle.notified(), if wake_on_key => {}
                 }
             } else if let Some(wait_ms) = snap.save_pending_wait_ms {
                 tokio::select! {
@@ -2665,5 +2749,45 @@ mod regression_rgb {
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interactive_settle_schedules_once_after_black_and_rearms_on_failure() {
+        let mut settle = InteractiveSettle::default();
+        let t0 = std::time::Instant::now();
+
+        assert!(!settle.pending());
+        assert!(!settle.step(t0, true));
+        assert!(!settle.pending());
+
+        // Non-black active frame arms the post-fade settle pass.
+        assert!(!settle.step(t0, false));
+        assert!(settle.pending());
+        assert!(settle.due_at().is_none());
+
+        // First all-black frame schedules due_at without firing immediately.
+        let t1 = t0 + std::time::Duration::from_millis(25);
+        assert!(!settle.step(t1, true));
+        assert!(settle.pending());
+        assert_eq!(settle.due_at(), Some(t1 + INTERACTIVE_SETTLE_DELAY));
+
+        // Before deadline: does not fire yet.
+        assert!(!settle.step(t1 + std::time::Duration::from_millis(50), true));
+
+        // At deadline: fires once and clears pending state.
+        let t2 = t1 + INTERACTIVE_SETTLE_DELAY;
+        assert!(settle.step(t2, true));
+        assert!(!settle.pending());
+        assert!(settle.due_at().is_none());
+
+        // Subsequent all-black ticks stay idle.
+        assert!(!settle.step(t2 + std::time::Duration::from_millis(50), true));
+
+        // Failed HID write re-arms settle for another delay window.
+        settle.rearm_after_failure(t2);
+        assert!(settle.pending());
+        assert_eq!(settle.due_at(), Some(t2 + INTERACTIVE_SETTLE_DELAY));
+        assert!(settle.step(t2 + INTERACTIVE_SETTLE_DELAY, true));
+        assert!(!settle.pending());
     }
 }
