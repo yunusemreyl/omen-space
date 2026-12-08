@@ -1,4 +1,4 @@
-use evdev::Key;
+use evdev::KeyCode;
 
 /// Authoritative 104-slot physical keyboard coordinate table matching the GUI layout
 /// in `omen-gui/src/keyboardrgb/keyboard.rs` (slots `0..98` visible keys, `98..104` extra).
@@ -128,110 +128,110 @@ pub fn slot_coords(slot: usize) -> (f64, f64) {
 /// of the matching keycap on an OMEN keyboard. Returns `None` for non-keyboard
 /// events (mouse buttons, switches, etc.) so composite USB KBM nodes stay clean.
 pub fn evdev_code_to_coords(code: u16) -> Option<(f64, f64)> {
-    let slot: usize = match Key::new(code) {
-        Key::KEY_ESC => 0,
-        Key::KEY_F1 => 1,
-        Key::KEY_F2 => 2,
-        Key::KEY_F3 => 3,
-        Key::KEY_F4 => 4,
-        Key::KEY_F5 => 5,
-        Key::KEY_F6 => 6,
-        Key::KEY_F7 => 7,
-        Key::KEY_F8 => 8,
-        Key::KEY_F9 => 9,
-        Key::KEY_F10 => 10,
-        Key::KEY_F11 => 11,
-        Key::KEY_F12 => 12,
-        Key::KEY_DELETE | Key::KEY_PRINT => 13,
-        Key::KEY_PROG1 | Key::KEY_PROG2 => 14,
-        Key::KEY_CALC => 15,
-        Key::KEY_POWER => 16,
+    let slot: usize = match KeyCode::new(code) {
+        KeyCode::KEY_ESC => 0,
+        KeyCode::KEY_F1 => 1,
+        KeyCode::KEY_F2 => 2,
+        KeyCode::KEY_F3 => 3,
+        KeyCode::KEY_F4 => 4,
+        KeyCode::KEY_F5 => 5,
+        KeyCode::KEY_F6 => 6,
+        KeyCode::KEY_F7 => 7,
+        KeyCode::KEY_F8 => 8,
+        KeyCode::KEY_F9 => 9,
+        KeyCode::KEY_F10 => 10,
+        KeyCode::KEY_F11 => 11,
+        KeyCode::KEY_F12 => 12,
+        KeyCode::KEY_DELETE | KeyCode::KEY_PRINT => 13,
+        KeyCode::KEY_PROG1 | KeyCode::KEY_PROG2 => 14,
+        KeyCode::KEY_CALC => 15,
+        KeyCode::KEY_POWER => 16,
 
-        Key::KEY_GRAVE => 17,
-        Key::KEY_1 => 18,
-        Key::KEY_2 => 19,
-        Key::KEY_3 => 20,
-        Key::KEY_4 => 21,
-        Key::KEY_5 => 22,
-        Key::KEY_6 => 23,
-        Key::KEY_7 => 24,
-        Key::KEY_8 => 25,
-        Key::KEY_9 => 26,
-        Key::KEY_0 => 27,
-        Key::KEY_MINUS => 28,
-        Key::KEY_EQUAL => 29,
-        Key::KEY_BACKSPACE => 30,
-        Key::KEY_NUMLOCK | Key::KEY_INSERT => 31,
-        Key::KEY_KPSLASH | Key::KEY_HOME => 32,
-        Key::KEY_KPASTERISK | Key::KEY_PAGEUP => 33,
-        Key::KEY_KPMINUS => 34,
+        KeyCode::KEY_GRAVE => 17,
+        KeyCode::KEY_1 => 18,
+        KeyCode::KEY_2 => 19,
+        KeyCode::KEY_3 => 20,
+        KeyCode::KEY_4 => 21,
+        KeyCode::KEY_5 => 22,
+        KeyCode::KEY_6 => 23,
+        KeyCode::KEY_7 => 24,
+        KeyCode::KEY_8 => 25,
+        KeyCode::KEY_9 => 26,
+        KeyCode::KEY_0 => 27,
+        KeyCode::KEY_MINUS => 28,
+        KeyCode::KEY_EQUAL => 29,
+        KeyCode::KEY_BACKSPACE => 30,
+        KeyCode::KEY_NUMLOCK | KeyCode::KEY_INSERT => 31,
+        KeyCode::KEY_KPSLASH | KeyCode::KEY_HOME => 32,
+        KeyCode::KEY_KPASTERISK | KeyCode::KEY_PAGEUP => 33,
+        KeyCode::KEY_KPMINUS => 34,
 
-        Key::KEY_TAB => 35,
-        Key::KEY_Q => 36,
-        Key::KEY_W => 37,
-        Key::KEY_E => 38,
-        Key::KEY_R => 39,
-        Key::KEY_T => 40,
-        Key::KEY_Y => 41,
-        Key::KEY_U => 42,
-        Key::KEY_I => 43,
-        Key::KEY_O => 44,
-        Key::KEY_P => 45,
-        Key::KEY_LEFTBRACE => 46,
-        Key::KEY_RIGHTBRACE => 47,
-        Key::KEY_BACKSLASH => 48,
-        Key::KEY_KP7 | Key::KEY_PAUSE => 49,
-        Key::KEY_KP8 | Key::KEY_END => 50,
-        Key::KEY_KP9 | Key::KEY_PAGEDOWN => 51,
-        Key::KEY_KPPLUS => 52,
+        KeyCode::KEY_TAB => 35,
+        KeyCode::KEY_Q => 36,
+        KeyCode::KEY_W => 37,
+        KeyCode::KEY_E => 38,
+        KeyCode::KEY_R => 39,
+        KeyCode::KEY_T => 40,
+        KeyCode::KEY_Y => 41,
+        KeyCode::KEY_U => 42,
+        KeyCode::KEY_I => 43,
+        KeyCode::KEY_O => 44,
+        KeyCode::KEY_P => 45,
+        KeyCode::KEY_LEFTBRACE => 46,
+        KeyCode::KEY_RIGHTBRACE => 47,
+        KeyCode::KEY_BACKSLASH => 48,
+        KeyCode::KEY_KP7 | KeyCode::KEY_PAUSE => 49,
+        KeyCode::KEY_KP8 | KeyCode::KEY_END => 50,
+        KeyCode::KEY_KP9 | KeyCode::KEY_PAGEDOWN => 51,
+        KeyCode::KEY_KPPLUS => 52,
 
-        Key::KEY_CAPSLOCK => 53,
-        Key::KEY_A => 54,
-        Key::KEY_S => 55,
-        Key::KEY_D => 56,
-        Key::KEY_F => 57,
-        Key::KEY_G => 58,
-        Key::KEY_H => 59,
-        Key::KEY_J => 60,
-        Key::KEY_K => 61,
-        Key::KEY_L => 62,
-        Key::KEY_SEMICOLON => 63,
-        Key::KEY_APOSTROPHE => 64,
-        Key::KEY_ENTER => 65,
-        Key::KEY_KP4 => 66,
-        Key::KEY_KP5 => 67,
-        Key::KEY_KP6 => 68,
+        KeyCode::KEY_CAPSLOCK => 53,
+        KeyCode::KEY_A => 54,
+        KeyCode::KEY_S => 55,
+        KeyCode::KEY_D => 56,
+        KeyCode::KEY_F => 57,
+        KeyCode::KEY_G => 58,
+        KeyCode::KEY_H => 59,
+        KeyCode::KEY_J => 60,
+        KeyCode::KEY_K => 61,
+        KeyCode::KEY_L => 62,
+        KeyCode::KEY_SEMICOLON => 63,
+        KeyCode::KEY_APOSTROPHE => 64,
+        KeyCode::KEY_ENTER => 65,
+        KeyCode::KEY_KP4 => 66,
+        KeyCode::KEY_KP5 => 67,
+        KeyCode::KEY_KP6 => 68,
 
-        Key::KEY_LEFTSHIFT | Key::KEY_102ND => 69,
-        Key::KEY_Z => 70,
-        Key::KEY_X => 71,
-        Key::KEY_C => 72,
-        Key::KEY_V => 73,
-        Key::KEY_B => 74,
-        Key::KEY_N => 75,
-        Key::KEY_M => 76,
-        Key::KEY_COMMA => 77,
-        Key::KEY_DOT => 78,
-        Key::KEY_SLASH => 79,
-        Key::KEY_RIGHTSHIFT => 80,
-        Key::KEY_UP => 81,
-        Key::KEY_KP1 => 82,
-        Key::KEY_KP2 => 83,
-        Key::KEY_KP3 => 84,
-        Key::KEY_KPENTER => 85,
+        KeyCode::KEY_LEFTSHIFT | KeyCode::KEY_102ND => 69,
+        KeyCode::KEY_Z => 70,
+        KeyCode::KEY_X => 71,
+        KeyCode::KEY_C => 72,
+        KeyCode::KEY_V => 73,
+        KeyCode::KEY_B => 74,
+        KeyCode::KEY_N => 75,
+        KeyCode::KEY_M => 76,
+        KeyCode::KEY_COMMA => 77,
+        KeyCode::KEY_DOT => 78,
+        KeyCode::KEY_SLASH => 79,
+        KeyCode::KEY_RIGHTSHIFT => 80,
+        KeyCode::KEY_UP => 81,
+        KeyCode::KEY_KP1 => 82,
+        KeyCode::KEY_KP2 => 83,
+        KeyCode::KEY_KP3 => 84,
+        KeyCode::KEY_KPENTER => 85,
 
-        Key::KEY_LEFTCTRL => 86,
-        Key::KEY_FN => 87,
-        Key::KEY_LEFTMETA | Key::KEY_RIGHTMETA => 88,
-        Key::KEY_LEFTALT => 89,
-        Key::KEY_SPACE => 90,
-        Key::KEY_RIGHTALT => 91,
-        Key::KEY_COMPOSE | Key::KEY_RIGHTCTRL => 92,
-        Key::KEY_LEFT => 93,
-        Key::KEY_DOWN => 94,
-        Key::KEY_RIGHT => 95,
-        Key::KEY_KP0 => 96,
-        Key::KEY_KPDOT => 97,
+        KeyCode::KEY_LEFTCTRL => 86,
+        KeyCode::KEY_FN => 87,
+        KeyCode::KEY_LEFTMETA | KeyCode::KEY_RIGHTMETA => 88,
+        KeyCode::KEY_LEFTALT => 89,
+        KeyCode::KEY_SPACE => 90,
+        KeyCode::KEY_RIGHTALT => 91,
+        KeyCode::KEY_COMPOSE | KeyCode::KEY_RIGHTCTRL => 92,
+        KeyCode::KEY_LEFT => 93,
+        KeyCode::KEY_DOWN => 94,
+        KeyCode::KEY_RIGHT => 95,
+        KeyCode::KEY_KP0 => 96,
+        KeyCode::KEY_KPDOT => 97,
         _ => return None,
     };
     Some(slot_coords(slot))
@@ -240,35 +240,36 @@ pub fn evdev_code_to_coords(code: u16) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evdev::KeyCode;
 
     #[test]
     fn evdev_mapping_matches_physical_key_slots() {
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_ESC.code()),
+            evdev_code_to_coords(KeyCode::KEY_ESC.code()),
             Some(slot_coords(0))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_W.code()),
+            evdev_code_to_coords(KeyCode::KEY_W.code()),
             Some(slot_coords(37))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_Z.code()),
+            evdev_code_to_coords(KeyCode::KEY_Z.code()),
             Some(slot_coords(70))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_SPACE.code()),
+            evdev_code_to_coords(KeyCode::KEY_SPACE.code()),
             Some(slot_coords(90))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_KPENTER.code()),
+            evdev_code_to_coords(KeyCode::KEY_KPENTER.code()),
             Some(slot_coords(85))
         );
-        assert!(evdev_code_to_coords(Key::BTN_LEFT.code()).is_none());
+        assert!(evdev_code_to_coords(KeyCode::BTN_LEFT.code()).is_none());
 
         // KEY_W and KEY_Z are both on the left side of the keyboard (unlike code % 15!).
-        let (wx, _) = evdev_code_to_coords(Key::KEY_W.code()).unwrap();
-        let (zx, _) = evdev_code_to_coords(Key::KEY_Z.code()).unwrap();
-        let (entx, _) = evdev_code_to_coords(Key::KEY_ENTER.code()).unwrap();
+        let (wx, _) = evdev_code_to_coords(KeyCode::KEY_W.code()).unwrap();
+        let (zx, _) = evdev_code_to_coords(KeyCode::KEY_Z.code()).unwrap();
+        let (entx, _) = evdev_code_to_coords(KeyCode::KEY_ENTER.code()).unwrap();
         assert!(wx < 5.0 && zx < 5.0);
         assert!(entx > 12.0);
     }
@@ -276,27 +277,27 @@ mod tests {
     #[test]
     fn evdev_navigation_keys_map_to_numpad_overlay_slots() {
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_INSERT.code()),
+            evdev_code_to_coords(KeyCode::KEY_INSERT.code()),
             Some(slot_coords(31))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_HOME.code()),
+            evdev_code_to_coords(KeyCode::KEY_HOME.code()),
             Some(slot_coords(32))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_PAGEUP.code()),
+            evdev_code_to_coords(KeyCode::KEY_PAGEUP.code()),
             Some(slot_coords(33))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_PAUSE.code()),
+            evdev_code_to_coords(KeyCode::KEY_PAUSE.code()),
             Some(slot_coords(49))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_END.code()),
+            evdev_code_to_coords(KeyCode::KEY_END.code()),
             Some(slot_coords(50))
         );
         assert_eq!(
-            evdev_code_to_coords(Key::KEY_PAGEDOWN.code()),
+            evdev_code_to_coords(KeyCode::KEY_PAGEDOWN.code()),
             Some(slot_coords(51))
         );
     }
