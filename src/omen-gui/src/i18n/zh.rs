@@ -125,6 +125,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("net_lag_active", "已在 {dev} 上启用"),
     ("net_lag_off", "关闭"),
     ("net_lag_error", "无法应用"),
+    ("net_lag_waiting", "正在等待网络"),
     ("net_lag_no_tools", "不可用：请安装 iproute2（tc 和 ip 工具）"),
     ("net_game_title", "游戏优先"),
     ("net_game_desc", "游戏流量优先于下载和其他流量发送。Steam 游戏和使用 GameMode 的游戏（gamemoderun，或 Lutris / Heroic 中的 GameMode 选项）会被自动识别；其他游戏请使用下方命令启动。"),

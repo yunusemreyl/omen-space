@@ -647,6 +647,8 @@ pub(crate) fn lag_reduction_text(st: &omen_types::ShapingStatus) -> String {
         out.push_str("\n  unavailable: install iproute2 (tc, ip)");
     } else if let Some(ref e) = st.error {
         out.push_str(&format!("\n  not applied: {}", e));
+    } else if st.enabled && st.waiting_for_network {
+        out.push_str("\n  waiting for a network connection");
     } else if let (true, Some(dev)) = (st.active, st.device.as_deref()) {
         out.push_str(&format!("\n  active on {}", dev));
     }
@@ -680,6 +682,13 @@ mod lag_reduction_tests {
             ..Default::default()
         };
         assert!(lag_reduction_text(&err).contains("not applied: eno1 already has"));
+        let waiting = ShapingStatus {
+            enabled: true,
+            waiting_for_network: true,
+            tools_available: true,
+            ..Default::default()
+        };
+        assert!(lag_reduction_text(&waiting).ends_with("waiting for a network connection"));
     }
 }
 
