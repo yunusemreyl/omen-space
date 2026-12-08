@@ -8,11 +8,26 @@
 # Inspect live telemetry, profiles, battery limit, and MUX status
 omen-cli system info
 
+# Network telemetry, Network Booster controls & settings backup/restore
+omen-cli system network
+omen-cli system lag-reduction on
+omen-cli system game-priority on
+omen-cli system apps
+omen-cli system app-limit firefox 50000 10000
+omen-cli system dual-force on
+omen-cli system export-settings ~/omen-backup.json
+omen-cli system import-settings ~/omen-backup.json
+
+# Launch an unprivileged game wrapped for Game Priority & app profiles
+omen-cli game-run %command%
+
 # Check upstream updates
 omen-cli system check-update
 
-# Switch performance profile (power-saver | balanced | performance)
+# Switch performance profile (power-saver | balanced | performance), power sync, or GameMode
 omen-cli power set-profile performance
+omen-cli power system-sync on
+omen-cli power gamemode on
 
 # Set BIOS GPU MUX mode (hardware-supported modes only: hybrid | discrete | advanced | integrated)
 omen-cli power set-mux hybrid

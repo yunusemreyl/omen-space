@@ -27,41 +27,6 @@ fn sync_parsed_rgb(keys: &[KeyGeom], key_colors: &HashMap<String, String>, parse
     }
 }
 
-fn load_keyboard_layout() -> KeyboardLayout {
-    let Ok(home) = std::env::var("HOME") else {
-        return KeyboardLayout::En;
-    };
-    let path = format!("{}/.config/omenspace/settings.json", home);
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| {
-            v.get("keyboard_layout")
-                .and_then(|x| x.as_str())
-                .map(KeyboardLayout::from_saved)
-        })
-        .unwrap_or(KeyboardLayout::En)
-}
-
-fn save_keyboard_layout(layout: KeyboardLayout) {
-    let Ok(home) = std::env::var("HOME") else {
-        return;
-    };
-    let path = format!("{}/.config/omenspace/settings.json", home);
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let mut value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    value["keyboard_layout"] = serde_json::json!(layout.code());
-    let _ = std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&value).unwrap_or_default(),
-    );
-}
-
 pub type AnimCallback = Rc<dyn Fn(&str, f64)>;
 
 pub fn build_interactive_keyboard(
@@ -171,10 +136,10 @@ pub fn build_interactive_keyboard(
     let globals = Rc::new(RefCell::new(KeyboardGlobals::from_snapshot(
         state_json_opt.as_ref(),
     )));
-    // Key-label language. Saved in settings.json; display only.
-    let current_layout = Rc::new(std::cell::Cell::new(load_keyboard_layout()));
-    let layout_labels: Rc<RefCell<HashMap<String, String>>> =
-        Rc::new(RefCell::new(current_layout.get().keycap_labels()));
+    // Automatically match keycap labels to the active desktop/system layout (display only).
+    let layout_labels: Rc<RefCell<HashMap<String, String>>> = Rc::new(RefCell::new(
+        KeyboardLayout::detect_system().keycap_labels(),
+    ));
 
     let top_bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -517,41 +482,11 @@ pub fn build_interactive_keyboard(
         .halign(gtk::Align::Center)
         .build();
 
-    // Layout selector: same DropDown control as Effect, so new layouts are just
-    // new model entries. Left of Effect.
-    let layout_model = gtk::StringList::new(&KeyboardLayout::LABELS);
-    let layout_dropdown = gtk::DropDown::builder()
-        .model(&layout_model)
-        .selected(current_layout.get().index())
-        .valign(gtk::Align::Center)
-        .tooltip_text(crate::i18n::t("kb_layout_tooltip"))
-        .build();
-    top_bar.prepend(&layout_dropdown);
-    top_bar.prepend(
-        &gtk::Label::builder()
-            .label(crate::i18n::t("kb_layout_label"))
-            .css_classes(["dim-label"])
-            .build(),
-    );
-
     let keys_rc = Rc::new(keys);
     let parsed_rgb = Rc::new(RefCell::new(Vec::with_capacity(keys_rc.len())));
     sync_parsed_rgb(&keys_rc, &key_colors.borrow(), &parsed_rgb);
     let glyph_offsets: Rc<RefCell<Vec<(f64, f64)>>> =
         Rc::new(RefCell::new(Vec::with_capacity(keys_rc.len())));
-
-    let da_layout = drawing_area.clone();
-    let layout_labels_c = layout_labels.clone();
-    let layout_c = current_layout.clone();
-    let glyph_offsets_layout = glyph_offsets.clone();
-    layout_dropdown.connect_selected_notify(move |dd| {
-        let chosen = KeyboardLayout::from_index(dd.selected());
-        layout_c.set(chosen);
-        *layout_labels_c.borrow_mut() = chosen.keycap_labels();
-        glyph_offsets_layout.borrow_mut().clear();
-        da_layout.queue_draw();
-        save_keyboard_layout(chosen);
-    });
 
     let selected_keys = Rc::new(RefCell::new(Vec::<String>::new()));
     let anim_state = Rc::new(RefCell::new(AnimPreviewState {

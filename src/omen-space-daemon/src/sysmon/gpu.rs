@@ -62,21 +62,45 @@ fn is_nvidia_gpu_node(target: &str) -> bool {
 }
 
 /// Processes that keep `/dev/nvidia0` open without doing GPU work.
-fn is_idle_holder(pid: u32) -> bool {
+fn is_idle_holder_name(name: &str) -> bool {
     // /proc/<pid>/comm is truncated to 15 bytes.
-    const IDLE: &[&str] = &["nvidia-persiste"];
-    is_desktop_process(pid)
-        || fs::read_to_string(format!("/proc/{}/comm", pid))
-            .is_ok_and(|name| IDLE.contains(&name.trim()))
+    const IDLE: &[&str] = &[
+        "nvidia-persiste",
+        "nvidia-powerd",
+        "omen-gui",
+        "omen-overlay",
+        "gnome-software",
+        "gjs",
+        "xdg-desktop-por",
+        "kded5",
+        "kded6",
+        "ksmserver",
+        "muffin",
+        "cinnamon",
+        "gala",
+        "xfwm4",
+        "marco",
+        "picom",
+        "sddm-greeter",
+        "gdm-wayland-ses",
+    ];
+    IDLE.contains(&name.trim())
 }
 
-/// Whether any process other than this daemon, the compositor or nvidia-persistenced has the
-/// dGPU open. Uses only /proc, so it is safe to call while the card is idle.
-fn has_dgpu_clients() -> bool {
+fn is_idle_holder(pid: u32) -> bool {
+    is_desktop_process(pid)
+        || fs::read_to_string(format!("/proc/{}/comm", pid))
+            .is_ok_and(|name| is_idle_holder_name(&name))
+}
+
+/// Returns sorted, deduplicated PIDs of non-idle-holder processes currently holding `/dev/nvidia[0-9]+`.
+/// Uses only /proc, so it is safe to call while the card is idle.
+pub(crate) fn dgpu_client_pids() -> Vec<u32> {
     let me = std::process::id();
     let Ok(procs) = fs::read_dir("/proc") else {
-        return false;
+        return Vec::new();
     };
+    let mut pids = Vec::new();
     for entry in procs.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -98,14 +122,83 @@ fn has_dgpu_clients() -> bool {
                 .unwrap_or(false)
         });
         if holds_gpu && !is_idle_holder(pid) {
-            return true;
+            pids.push(pid);
         }
     }
-    false
+    pids.sort_unstable();
+    pids.dedup();
+    pids
 }
 
-/// Drops the cached NVML instance (nvmlShutdown) so the daemon holds no handles on an idle card.
-fn release_nvml() {
+/// Whether any process other than this daemon, desktop/session idle holders, or NVIDIA system daemons
+/// has the dGPU open. Uses only /proc, so it is safe to call while the card is idle.
+pub fn has_dgpu_clients() -> bool {
+    !dgpu_client_pids().is_empty()
+}
+
+/// Tracks PIDs that held `/dev/nvidia[0-9]+` open while NVML reported zero active
+/// graphics/compute clients, backing off repeated NVML probes exponentially so
+/// idle FD holders cannot keep the card awake in D0.
+#[derive(Debug, Default)]
+struct IdleFdTracker {
+    last_idle_pids: Vec<u32>,
+    consecutive_idle: u32,
+    next_probe_at: Option<std::time::Instant>,
+}
+
+impl IdleFdTracker {
+    fn backoff_duration(consecutive_idle: u32) -> std::time::Duration {
+        let secs = match consecutive_idle {
+            0 | 1 => 15,
+            2 => 30,
+            3 => 60,
+            _ => 120,
+        };
+        std::time::Duration::from_secs(secs)
+    }
+
+    /// Returns `true` when `pids` contains no new PID outside `last_idle_pids` and the
+    /// backoff window has not yet elapsed. Any newly launched PID bypasses backoff immediately.
+    fn should_skip_probe(&self, pids: &[u32], now: std::time::Instant) -> bool {
+        if self.consecutive_idle == 0 {
+            return false;
+        }
+        let has_new_pid = pids.iter().any(|p| !self.last_idle_pids.contains(p));
+        if has_new_pid {
+            return false;
+        }
+        self.next_probe_at.is_some_and(|until| now < until)
+    }
+
+    fn record_idle(&mut self, pids: Vec<u32>, now: std::time::Instant) {
+        self.consecutive_idle = self.consecutive_idle.saturating_add(1);
+        self.last_idle_pids = pids;
+        self.next_probe_at = Some(now + Self::backoff_duration(self.consecutive_idle));
+    }
+
+    fn clear(&mut self) {
+        self.last_idle_pids.clear();
+        self.consecutive_idle = 0;
+        self.next_probe_at = None;
+    }
+}
+
+static IDLE_FD_TRACKER: Mutex<IdleFdTracker> = Mutex::new(IdleFdTracker {
+    last_idle_pids: Vec::new(),
+    consecutive_idle: 0,
+    next_probe_at: None,
+});
+
+/// Drops the cached NVML instance (nvmlShutdown) from the worker thread, acquiring the lock reliably.
+pub(crate) fn release_nvml() {
+    if let Some(lock) = NVML_INSTANCE.get() {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
+/// Non-blocking NVML release for caller threads that must never stall during D3cold transitions.
+pub(crate) fn try_release_nvml() {
     if let Some(lock) = NVML_INSTANCE.get() {
         if let Ok(mut guard) = lock.try_lock() {
             *guard = None;
@@ -177,6 +270,10 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
 
         // CRITICAL BATTERY SAVER: Do not wake the GPU if it is runtime suspended.
         if check_nvidia_state() == Some(false) {
+            release_nvml();
+            if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
+                tracker.clear();
+            }
             let res = GpuMetrics {
                 has_clients: false,
                 temp: None,
@@ -193,7 +290,19 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
         // Look for real dGPU clients in /proc before touching NVML. Reading fd links never
         // keeps the card busy, but NVML queries do: polling it while the card was idle-but-awake
         // kept it from staying idle long enough to reach runtime D3.
-        if !has_dgpu_clients() {
+        let pids = dgpu_client_pids();
+        let skip_for_backoff = if pids.is_empty() {
+            if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
+                tracker.clear();
+            }
+            true
+        } else {
+            IDLE_FD_TRACKER
+                .lock()
+                .map(|tracker| tracker.should_skip_probe(&pids, std::time::Instant::now()))
+                .unwrap_or(false)
+        };
+        if skip_for_backoff {
             release_nvml();
             let res = GpuMetrics {
                 has_clients: false,
@@ -237,19 +346,23 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                     let mut power = None;
                     let mut util = None;
 
-                    // FIX #344 & #341 A.1: The dGPU is already awake in D0 (check_nvidia_state() == Some(true)).
-                    // Querying metrics when awake does NOT wake a sleeping card.
-                    // Always read temperature, power, and utilization whenever NVML device is open.
-                    if let Ok(u) = device.utilization_rates() {
-                        util = Some(u.gpu as f64 / 100.0);
-                    }
-                    if let Ok(t) = device
-                        .temperature(nvml_wrapper::enum_wrappers::device::TemperatureSensor::Gpu)
-                    {
-                        temp = Some(t as i32);
-                    }
-                    if let Ok(p) = device.power_usage() {
-                        power = Some(p as f64 / 1000.0);
+                    if has_clients {
+                        if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
+                            tracker.clear();
+                        }
+                        if let Ok(u) = device.utilization_rates() {
+                            util = Some(u.gpu as f64 / 100.0);
+                        }
+                        if let Ok(t) = device.temperature(
+                            nvml_wrapper::enum_wrappers::device::TemperatureSensor::Gpu,
+                        ) {
+                            temp = Some(t as i32);
+                        }
+                        if let Ok(p) = device.power_usage() {
+                            power = Some(p as f64 / 1000.0);
+                        }
+                    } else if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
+                        tracker.record_idle(pids, std::time::Instant::now());
                     }
                     idle = !has_clients;
                     let res = GpuMetrics {
@@ -355,5 +468,57 @@ mod tests {
         if !std::path::Path::new("/dev/nvidia0").exists() {
             assert!(!has_dgpu_clients());
         }
+    }
+
+    #[test]
+    fn test_is_idle_holder_name() {
+        assert!(is_idle_holder_name("nvidia-persiste"));
+        assert!(is_idle_holder_name("nvidia-powerd"));
+        assert!(is_idle_holder_name("omen-gui"));
+        assert!(is_idle_holder_name("omen-overlay"));
+        assert!(is_idle_holder_name("gnome-software"));
+        assert!(is_idle_holder_name("gjs"));
+        assert!(is_idle_holder_name("xdg-desktop-por"));
+        assert!(!is_idle_holder_name("steam"));
+        assert!(!is_idle_holder_name("cyberpunk2077"));
+    }
+
+    #[test]
+    fn test_idle_fd_tracker_exponential_backoff_and_new_pid_bypass() {
+        let t0 = std::time::Instant::now();
+        let mut tracker = IdleFdTracker::default();
+
+        // Initially no skip
+        assert!(!tracker.should_skip_probe(&[100], t0));
+
+        // 1st idle -> 15s backoff
+        tracker.record_idle(vec![100], t0);
+        assert!(tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(14)));
+        assert!(!tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(15)));
+
+        // Subset of idle PIDs still skips within backoff
+        assert!(tracker.should_skip_probe(&[], t0 + std::time::Duration::from_secs(5)));
+
+        // New PID bypasses backoff immediately
+        assert!(!tracker.should_skip_probe(&[100, 200], t0 + std::time::Duration::from_secs(1)));
+
+        // Exponential escalation: 30s, 60s, 120s cap
+        tracker.record_idle(vec![100], t0);
+        assert!(tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(29)));
+        assert!(!tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(30)));
+
+        tracker.record_idle(vec![100], t0);
+        assert!(tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(59)));
+        assert!(!tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(60)));
+
+        tracker.record_idle(vec![100], t0);
+        assert!(tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(119)));
+        assert!(!tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(120)));
+
+        tracker.record_idle(vec![100], t0);
+        assert!(!tracker.should_skip_probe(&[100], t0 + std::time::Duration::from_secs(120)));
+
+        tracker.clear();
+        assert!(!tracker.should_skip_probe(&[100], t0));
     }
 }

@@ -136,7 +136,26 @@ fn is_nixos() -> bool {
 
 // ── Temperature detection ──────────────────────────────────────────────────────
 
-fn find_best_cpu_temp_path() -> Option<String> {
+fn is_gpu_hwmon_device(hwmon_dir: &Path) -> bool {
+    let name = std::fs::read_to_string(hwmon_dir.join("name"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.contains("nvidia")
+        || name.contains("nouveau")
+        || name.contains("amdgpu")
+        || name.contains("radeon")
+        || name.contains("i915")
+        || name.contains("xe")
+    {
+        return true;
+    }
+    let class = std::fs::read_to_string(hwmon_dir.join("device/class"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    class.starts_with("0x03")
+}
+
+fn find_best_cpu_temp_path_in(hwmon_root: &Path) -> Option<String> {
     const RANK_DRV: &[(&str, i32)] = &[
         ("zenpower", 100),
         ("coretemp", 90),
@@ -156,9 +175,14 @@ fn find_best_cpu_temp_path() -> Option<String> {
     let mut best_score = i32::MIN;
     let mut best_path: Option<String> = None;
 
-    if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
+    if let Ok(entries) = std::fs::read_dir(hwmon_root) {
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
+            if is_gpu_hwmon_device(&path)
+                || crate::sysmon::stats::is_hwmon_device_suspended(&path.join("temp1_input"))
+            {
+                continue;
+            }
             let name = std::fs::read_to_string(path.join("name"))
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_default();
@@ -205,6 +229,10 @@ fn find_best_cpu_temp_path() -> Option<String> {
     best_path
 }
 
+fn find_best_cpu_temp_path() -> Option<String> {
+    find_best_cpu_temp_path_in(Path::new("/sys/class/hwmon"))
+}
+
 fn find_gpu_temp_path() -> Option<String> {
     if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
         for entry in entries.filter_map(Result::ok) {
@@ -230,6 +258,13 @@ fn read_temp(path: &str) -> f64 {
         .map(|v| v as f64 / 1000.0)
         .filter(|&t| t > 0.0 && t < 150.0)
         .unwrap_or(0.0)
+}
+
+fn read_gpu_temp_safe(path: &str) -> f64 {
+    if crate::sysmon::stats::is_hwmon_device_suspended(Path::new(path)) {
+        return 0.0;
+    }
+    read_temp(path)
 }
 
 fn get_battery_info() -> serde_json::Value {
@@ -525,15 +560,19 @@ impl PlatformService {
                     g.last_temp_path_refresh.elapsed(),
                 ) {
                     g.last_temp_path_refresh = std::time::Instant::now();
-                    g.cpu_temp_path = find_best_cpu_temp_path();
-                    g.gpu_temp_path = find_gpu_temp_path();
+                    if !cpu_ready {
+                        g.cpu_temp_path = find_best_cpu_temp_path();
+                    }
+                    if !gpu_ready {
+                        g.gpu_temp_path = find_gpu_temp_path();
+                    }
                 }
                 (g.cpu_temp_path.clone(), g.gpu_temp_path.clone())
             };
 
             let (cpu_temp, gpu_temp, battery) = tokio::task::spawn_blocking(move || {
                 let c_temp = cpu_path.as_deref().map(read_temp).unwrap_or(0.0);
-                let g_temp = gpu_path.as_deref().map(read_temp).unwrap_or(0.0);
+                let g_temp = gpu_path.as_deref().map(read_gpu_temp_safe).unwrap_or(0.0);
                 let bat = get_battery_info();
                 (c_temp, g_temp, bat)
             })
@@ -1054,5 +1093,68 @@ mod tests {
             true,
             std::time::Duration::from_secs(120),
         ));
+    }
+
+    #[test]
+    fn find_best_cpu_temp_path_skips_gpu_and_suspended_hwmon() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-platform-hwmon-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let gpu_hwmon = dir.join("hwmon0");
+        std::fs::create_dir_all(gpu_hwmon.join("device/power")).unwrap();
+        std::fs::write(gpu_hwmon.join("name"), "amdgpu\n").unwrap();
+        std::fs::write(gpu_hwmon.join("device/class"), "0x038000\n").unwrap();
+        std::fs::write(gpu_hwmon.join("device/power/runtime_status"), "suspended\n").unwrap();
+        std::fs::write(gpu_hwmon.join("temp1_input"), "90000\n").unwrap();
+
+        let susp_hwmon = dir.join("hwmon1");
+        std::fs::create_dir_all(susp_hwmon.join("device/power")).unwrap();
+        std::fs::write(susp_hwmon.join("name"), "custom_sensor\n").unwrap();
+        std::fs::write(
+            susp_hwmon.join("device/power/runtime_status"),
+            "suspended\n",
+        )
+        .unwrap();
+        std::fs::write(susp_hwmon.join("temp1_input"), "85000\n").unwrap();
+
+        let cpu_hwmon = dir.join("hwmon2");
+        std::fs::create_dir_all(&cpu_hwmon).unwrap();
+        std::fs::write(cpu_hwmon.join("name"), "coretemp\n").unwrap();
+        std::fs::write(cpu_hwmon.join("temp1_label"), "Package id 0\n").unwrap();
+        std::fs::write(cpu_hwmon.join("temp1_input"), "48000\n").unwrap();
+
+        let picked = find_best_cpu_temp_path_in(&dir);
+        assert_eq!(
+            picked,
+            Some(cpu_hwmon.join("temp1_input").to_string_lossy().into_owned())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_gpu_temp_safe_skips_suspended_device() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-platform-gputemp-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hwmon = dir.join("hwmon4");
+        std::fs::create_dir_all(hwmon.join("device/power")).unwrap();
+        let t1 = hwmon.join("temp1_input");
+        std::fs::write(&t1, "59000\n").unwrap();
+        std::fs::write(hwmon.join("device/power/runtime_status"), "suspended\n").unwrap();
+
+        assert_eq!(read_gpu_temp_safe(&t1.to_string_lossy()), 0.0);
+
+        std::fs::write(hwmon.join("device/power/runtime_status"), "active\n").unwrap();
+        assert_eq!(read_gpu_temp_safe(&t1.to_string_lossy()), 59.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -479,10 +479,12 @@ pub enum KeyboardLayout {
     De,
     TrQ,
     It,
+    Es,
 }
 
+#[cfg(test)]
 impl KeyboardLayout {
-    pub const LABELS: [&'static str; 4] = ["EN", "DE", "TR-Q", "IT"];
+    pub const LABELS: [&'static str; 5] = ["EN", "DE", "TR-Q", "IT", "ES"];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -490,6 +492,7 @@ impl KeyboardLayout {
             Self::De => "de",
             Self::TrQ => "trq",
             Self::It => "it",
+            Self::Es => "es",
         }
     }
 
@@ -499,6 +502,7 @@ impl KeyboardLayout {
             Self::De => 1,
             Self::TrQ => 2,
             Self::It => 3,
+            Self::Es => 4,
         }
     }
 
@@ -507,6 +511,7 @@ impl KeyboardLayout {
             1 => Self::De,
             2 => Self::TrQ,
             3 => Self::It,
+            4 => Self::Es,
             _ => Self::En,
         }
     }
@@ -516,8 +521,264 @@ impl KeyboardLayout {
             "de" | "german" => Self::De,
             "trq" | "tr-q" | "tr_q" | "tr" | "turkish" => Self::TrQ,
             "it" | "italian" => Self::It,
+            "es" | "spanish" => Self::Es,
             _ => Self::En,
         }
+    }
+}
+
+impl KeyboardLayout {
+    /// Map an XKB layout tag or locale code (e.g. `"tr"`, `"de+nodeadkeys"`, `"tr_TR.UTF-8"`)
+    /// to a supported keycap layout, returning `None` when unrecognized.
+    pub fn from_xkb_tag(raw: &str) -> Option<Self> {
+        let first = raw.split(',').next()?.trim().to_ascii_lowercase();
+        let base = first.split(['+', '(', '.', '-', '_', ':']).next()?.trim();
+        match base {
+            "tr" | "trq" | "turkish" => Some(Self::TrQ),
+            "de" | "at" | "ch" | "german" => Some(Self::De),
+            "it" | "italian" => Some(Self::It),
+            "es" | "latam" | "spanish" => Some(Self::Es),
+            "us" | "gb" | "uk" | "en" | "english" => Some(Self::En),
+            _ => None,
+        }
+    }
+
+    /// Parse `gsettings get org.gnome.desktop.input-sources [mru-]sources` output
+    /// such as `[('xkb', 'tr'), ('xkb', 'us')]`.
+    pub fn parse_gsettings_sources(raw: &str) -> Option<Self> {
+        let mut rest = raw;
+        while let Some(pos) = rest.find("xkb") {
+            let after_xkb = &rest[pos + 3..];
+            let quote = match after_xkb.chars().next() {
+                Some(q @ ('\'' | '"')) => q,
+                _ => {
+                    rest = after_xkb;
+                    continue;
+                }
+            };
+            let after_open = &after_xkb[1..];
+            if let Some(comma) = after_open.find(',') {
+                let between = &after_open[comma + 1..];
+                if let Some(start_idx) = between.find(['\'', '"']) {
+                    let val_quote = between.as_bytes()[start_idx] as char;
+                    let val_rest = &between[start_idx + 1..];
+                    if let Some(end_idx) = val_rest.find(val_quote) {
+                        if let Some(layout) = Self::from_xkb_tag(&val_rest[..end_idx]) {
+                            return Some(layout);
+                        }
+                        rest = &val_rest[end_idx + 1..];
+                        continue;
+                    }
+                }
+            }
+            let _ = quote;
+            rest = after_open;
+        }
+        None
+    }
+
+    /// Parse KDE `~/.config/kxkbrc` (`LayoutList=tr,us`).
+    pub fn parse_kxkbrc(content: &str) -> Option<Self> {
+        Self::parse_kv_layout(content, "LayoutList")
+    }
+
+    /// Parse COSMIC `~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config` (`layout: "tr"`).
+    pub fn parse_cosmic_xkb(content: &str) -> Option<Self> {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("layout:") {
+                let cleaned = val.trim().trim_end_matches(',').trim().trim_matches('"');
+                if let Some(layout) = Self::from_xkb_tag(cleaned) {
+                    return Some(layout);
+                }
+            }
+        }
+        None
+    }
+
+    /// Parse `KEY=value` configuration lines (e.g. `/etc/default/keyboard` `XKBLAYOUT="tr"`).
+    pub fn parse_kv_layout(content: &str, key: &str) -> Option<Self> {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case(key) {
+                    let cleaned = v.trim().trim_matches(['"', '\'']);
+                    if let Some(layout) = Self::from_xkb_tag(cleaned) {
+                        return Some(layout);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Parse `/etc/X11/xorg.conf.d/00-keyboard.conf` (`Option "XkbLayout" "tr"`).
+    pub fn parse_xorg_keyboard_conf(content: &str) -> Option<Self> {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("option") && lower.contains("\"xkblayout\"") {
+                if let Some((_, rhs)) = trimmed.split_once("XkbLayout") {
+                    let cleaned = rhs
+                        .trim()
+                        .trim_start_matches(['"', '\'', ' ', '\t'])
+                        .trim_end_matches(['"', '\'', ' ', '\t']);
+                    if let Some(layout) = Self::from_xkb_tag(cleaned) {
+                        return Some(layout);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn detect_gsettings() -> Option<Self> {
+        for prop in ["mru-sources", "sources"] {
+            if let Ok(out) = std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.input-sources", prop])
+                .output()
+            {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    if let Some(layout) = Self::parse_gsettings_sources(&text) {
+                        return Some(layout);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Automatically detect the keyboard layout from the active desktop session,
+    /// system XKB configuration, and locale environment.
+    pub fn detect_system() -> Self {
+        let home = std::env::var("HOME").ok();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+
+        if desktop.contains("KDE") {
+            if let Some(ref h) = home {
+                if let Ok(c) = std::fs::read_to_string(format!("{}/.config/kxkbrc", h)) {
+                    if let Some(l) = Self::parse_kxkbrc(&c) {
+                        return l;
+                    }
+                }
+            }
+        }
+
+        if desktop.contains("COSMIC") {
+            if let Some(ref h) = home {
+                if let Ok(c) = std::fs::read_to_string(format!(
+                    "{}/.config/cosmic/com.system76.CosmicComp/v1/xkb_config",
+                    h
+                )) {
+                    if let Some(l) = Self::parse_cosmic_xkb(&c) {
+                        return l;
+                    }
+                }
+            }
+        }
+
+        if desktop.contains("GNOME")
+            || desktop.contains("UBUNTU")
+            || desktop.contains("UNITY")
+            || desktop.contains("BUDGIE")
+            || desktop.contains("CINNAMON")
+            || desktop.contains("PANTHEON")
+        {
+            if let Some(l) = Self::detect_gsettings() {
+                return l;
+            }
+        }
+
+        if let Some(ref h) = home {
+            if let Ok(c) = std::fs::read_to_string(format!("{}/.config/kxkbrc", h)) {
+                if let Some(l) = Self::parse_kxkbrc(&c) {
+                    return l;
+                }
+            }
+            if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+                if let Ok(c) = std::fs::read_to_string(format!("{}/.config/hypr/hyprland.conf", h))
+                {
+                    if let Some(l) = Self::parse_kv_layout(&c, "kb_layout") {
+                        return l;
+                    }
+                }
+            }
+            if std::env::var_os("SWAYSOCK").is_some() {
+                if let Ok(c) = std::fs::read_to_string(format!("{}/.config/sway/config", h)) {
+                    for line in c.lines() {
+                        let t = line.trim();
+                        if let Some(rest) = t.strip_prefix("xkb_layout") {
+                            if let Some(l) = Self::from_xkb_tag(rest.trim()) {
+                                return l;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Only query setxkbmap on a pure X11 session; under Wayland, XWayland often
+        // reports "us" regardless of the compositor's active layout.
+        let is_pure_x11 = std::env::var("XDG_SESSION_TYPE")
+            .map(|s| s.eq_ignore_ascii_case("x11"))
+            .unwrap_or(false)
+            && std::env::var_os("WAYLAND_DISPLAY").is_none();
+        if is_pure_x11 {
+            if let Ok(out) = std::process::Command::new("setxkbmap")
+                .arg("-query")
+                .output()
+            {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    for line in text.lines() {
+                        if let Some(rest) = line.trim().strip_prefix("layout:") {
+                            if let Some(l) = Self::from_xkb_tag(rest) {
+                                return l;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(l) = Self::detect_gsettings() {
+            return l;
+        }
+
+        if let Ok(c) = std::fs::read_to_string("/etc/default/keyboard") {
+            if let Some(l) = Self::parse_kv_layout(&c, "XKBLAYOUT") {
+                return l;
+            }
+        }
+        if let Ok(c) = std::fs::read_to_string("/etc/X11/xorg.conf.d/00-keyboard.conf") {
+            if let Some(l) = Self::parse_xorg_keyboard_conf(&c) {
+                return l;
+            }
+        }
+        if let Ok(c) = std::fs::read_to_string("/etc/vconsole.conf") {
+            if let Some(l) = Self::parse_kv_layout(&c, "KEYMAP") {
+                return l;
+            }
+        }
+
+        for var in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            if let Ok(val) = std::env::var(var) {
+                if let Some(l) = Self::from_xkb_tag(&val) {
+                    return l;
+                }
+            }
+        }
+
+        Self::En
     }
 
     /// Display-only keycap overrides for the US physical positions.
@@ -568,6 +829,18 @@ impl KeyboardLayout {
                 ("Del", "Canc"),
                 ("Alt_R", "AltGr"),
             ],
+            Self::Es => &[
+                ("~", "º"),
+                ("-", "'"),
+                ("=", "¡"),
+                ("[", "`"),
+                ("]", "+"),
+                ("\\", "ç"),
+                (";", "ñ"),
+                ("'", "´"),
+                ("/", "-"),
+                ("Alt_R", "AltGr"),
+            ],
         };
         pairs
             .iter()
@@ -612,7 +885,7 @@ mod capability_detection_tests {
     fn keyboard_layout_round_trips_and_maps_trq_keycaps() {
         use super::KeyboardLayout;
 
-        assert_eq!(KeyboardLayout::LABELS, ["EN", "DE", "TR-Q", "IT"]);
+        assert_eq!(KeyboardLayout::LABELS, ["EN", "DE", "TR-Q", "IT", "ES"]);
         for (raw, expected) in [
             ("en", KeyboardLayout::En),
             ("DE", KeyboardLayout::De),
@@ -624,6 +897,8 @@ mod capability_detection_tests {
             ("turkish", KeyboardLayout::TrQ),
             ("IT", KeyboardLayout::It),
             ("italian", KeyboardLayout::It),
+            ("ES", KeyboardLayout::Es),
+            ("spanish", KeyboardLayout::Es),
             ("unknown", KeyboardLayout::En),
         ] {
             assert_eq!(KeyboardLayout::from_saved(raw), expected, "raw={raw}");
@@ -634,6 +909,7 @@ mod capability_detection_tests {
             KeyboardLayout::De,
             KeyboardLayout::TrQ,
             KeyboardLayout::It,
+            KeyboardLayout::Es,
         ] {
             assert_eq!(KeyboardLayout::from_saved(layout.code()), layout);
             assert_eq!(KeyboardLayout::from_index(layout.index()), layout);
@@ -675,6 +951,63 @@ mod capability_detection_tests {
         ] {
             assert_eq!(it.get(us).map(String::as_str), Some(local), "key={us}");
         }
+
+        let es = KeyboardLayout::Es.keycap_labels();
+        assert_eq!(es.get(";").map(String::as_str), Some("ñ"));
+        assert_eq!(es.get("\\").map(String::as_str), Some("ç"));
+    }
+
+    #[test]
+    fn keyboard_layout_parses_system_session_configs() {
+        use super::KeyboardLayout;
+
+        assert_eq!(
+            KeyboardLayout::from_xkb_tag("tr"),
+            Some(KeyboardLayout::TrQ)
+        );
+        assert_eq!(
+            KeyboardLayout::from_xkb_tag("de+nodeadkeys,us"),
+            Some(KeyboardLayout::De)
+        );
+        assert_eq!(
+            KeyboardLayout::from_xkb_tag("tr_TR.UTF-8"),
+            Some(KeyboardLayout::TrQ)
+        );
+        assert_eq!(KeyboardLayout::from_xkb_tag("es"), Some(KeyboardLayout::Es));
+        assert_eq!(KeyboardLayout::from_xkb_tag("fr"), None);
+
+        assert_eq!(
+            KeyboardLayout::parse_gsettings_sources("[('xkb', 'tr'), ('xkb', 'us')]"),
+            Some(KeyboardLayout::TrQ)
+        );
+        assert_eq!(
+            KeyboardLayout::parse_gsettings_sources("[('xkb', 'de+nodeadkeys')]"),
+            Some(KeyboardLayout::De)
+        );
+        assert_eq!(KeyboardLayout::parse_gsettings_sources("@a(ss) []"), None);
+
+        assert_eq!(
+            KeyboardLayout::parse_kxkbrc("[Layout]\nLayoutList=it,us\nUse=true\n"),
+            Some(KeyboardLayout::It)
+        );
+        assert_eq!(
+            KeyboardLayout::parse_cosmic_xkb("(\n    layout: \"tr\",\n)\n"),
+            Some(KeyboardLayout::TrQ)
+        );
+        assert_eq!(
+            KeyboardLayout::parse_kv_layout("XKBMODEL=\"pc105\"\nXKBLAYOUT=\"tr\"\n", "XKBLAYOUT"),
+            Some(KeyboardLayout::TrQ)
+        );
+        assert_eq!(
+            KeyboardLayout::parse_kv_layout("KEYMAP=trq\n", "KEYMAP"),
+            Some(KeyboardLayout::TrQ)
+        );
+        assert_eq!(
+            KeyboardLayout::parse_xorg_keyboard_conf(
+                "Section \"InputClass\"\n    Option \"XkbLayout\" \"de\"\nEndSection\n"
+            ),
+            Some(KeyboardLayout::De)
+        );
     }
 
     #[test]

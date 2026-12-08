@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [2.8.1] - 2026-12-08
+
+### Changed
+- **Performance Header Sync Pills (`omen-gui`):** Replaced the stacked two-row **Sync with System Power Management** / **Sync with Battery Status** `PreferencesGroup` with two compact header toggle pills (**System PM** / **Battery Eco**) alongside the **Performance Modes** heading, keeping their tooltips and `TLP` / `auto-cpufreq` conflict handling intact across all 5 languages (`EN` / `TR` / `ES` / `ZH` / `IT`).
+- **System Monitor Hardware | Network Reorganization (`omen-gui`):** Split System Monitor into dedicated **Hardware** and **Network** tabs using a segmented header switcher, added a live **Network** throughput cell to the top summary strip, restructured Network telemetry and Network Booster (`Lag Reduction`, `Game Priority`, `Dual Force`, `Per-App Usage & Limits`) into clean standalone cards with progressive disclosure, status badges, and one-click `omen-cli game-run` command copy with toast feedback, and scoped `SysMon.WatchNetwork` ICMP pings strictly to when the Network tab is mapped.
+- **RGB Studio Automatic Keyboard Layout Detection (`omen-gui`):** Removed the manual keyboard layout dropdown from RGB Studio; `KeyboardLayout::detect_system()` now detects the user's active OS layout (`EN`, `DE`, `TR-Q`, `IT`, `ES`) across GNOME/GTK, KDE Plasma (`kxkbrc`), COSMIC, Hyprland/Sway/labwc, `/etc/default/keyboard` / `vconsole.conf`, and X11 (`setxkbmap`, gated away from XWayland).
+- **Dependencies & Packaging Maintenance (`#468`–`#473`, `PKGBUILD`, `flake.nix`):** Updated `zbus` to `5.19.0`, `evdev` to `0.13.2`, `actions/cache` to `v6`, `anyhow` to `1.0.105`, `env_logger` to `0.11.11`, and `clap` to `4.6.10`; updated `PKGBUILD` (`GPL-3.0-only`, Network Booster / `gamemode` / `fwupd` `optdepends`) and `flake.nix` (`iproute2` and `nftables` in `omen-space-daemon` `PATH`).
+
+### Fixed
+- **Hybrid GPU `D3cold` Wakeup Protection (`omen-gui`, `omen-overlay`, `omen-space-daemon`):**
+  - Automatically defaults `GSK_RENDERER=gl` on hybrid-graphics setups when neither `GSK_RENDERER` nor `LIBGL_ALWAYS_SOFTWARE` is overridden, avoiding Vulkan/EGL GPU device wakes on GTK startup while honoring user overrides and hybrid-aware environment detection.
+  - Added sysfs runtime-suspend (`runtime_status == "suspended"`) and suspended DRM connector guards across `fan`, `mux`, `platform`, and `sysmon` so polling NVML, DRM, or GPU hwmon never wakes a sleeping dGPU out of `D3cold`.
+  - Replaced NVML hardware queries for static GPU metadata (VRAM/VBIOS/model/PCI ID lookup) with passive PCI sysfs + local `pci.ids` resolution and expanded the idle-holder / client tracking filter (`sway`, `hyprland`, `kwin_wayland`, `gnome-shell`, etc.).
+
+---
+
 ## [2.8.0] - 2026-12-07
 
 ### Added

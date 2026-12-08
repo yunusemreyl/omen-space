@@ -106,21 +106,87 @@ pub fn build_page() -> gtk::Box {
     }
 
     // ── Section 1: Performance Modes ──────────────────────────────────────────
-    page.append(
+    let perf_header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .margin_bottom(10)
+        .build();
+    perf_header.append(
         &gtk::Label::builder()
             .label(i18n::t("perf_modes_heading"))
             .css_classes(["os-section-header"])
             .halign(gtk::Align::Start)
-            .margin_bottom(10)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
             .build(),
     );
+
+    let sys_sync_btn = gtk::ToggleButton::builder()
+        .css_classes(["ec-btn"])
+        .active(true)
+        .build();
+    let sys_sync_inner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    sys_sync_inner.append(
+        &gtk::Image::builder()
+            .icon_name("power-profile-balanced-symbolic")
+            .pixel_size(14)
+            .build(),
+    );
+    let sys_sync_lbl = gtk::Label::builder()
+        .label(i18n::t("perf_sys_sync_short"))
+        .css_classes(["ec-btn-lbl"])
+        .build();
+    sys_sync_inner.append(&sys_sync_lbl);
+    sys_sync_btn.set_child(Some(&sys_sync_inner));
+    let sys_sync_tip = format!(
+        "{}\n{}",
+        i18n::t("perf_sys_sync_title"),
+        i18n::t("perf_sys_sync_sub")
+    );
+    sys_sync_btn.set_tooltip_text(Some(&sys_sync_tip));
+    perf_header.append(&sys_sync_btn);
+
+    let bat_sync_btn = gtk::ToggleButton::builder()
+        .css_classes(["ec-btn"])
+        .active(false)
+        .visible(!specs.battery_spec.is_empty())
+        .build();
+    let bat_sync_inner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    bat_sync_inner.append(
+        &gtk::Image::builder()
+            .icon_name("battery-good-symbolic")
+            .pixel_size(14)
+            .build(),
+    );
+    bat_sync_inner.append(
+        &gtk::Label::builder()
+            .label(i18n::t("perf_bat_sync_short"))
+            .css_classes(["ec-btn-lbl"])
+            .build(),
+    );
+    bat_sync_btn.set_child(Some(&bat_sync_inner));
+    bat_sync_btn.set_tooltip_text(Some(&format!(
+        "{}\n{}",
+        i18n::t("perf_bat_sync_title"),
+        i18n::t("perf_bat_sync_sub")
+    )));
+    perf_header.append(&bat_sync_btn);
+    page.append(&perf_header);
 
     let perf_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
         .homogeneous(true)
         .valign(gtk::Align::Start)
-        .margin_bottom(12)
+        .margin_bottom(24)
         .build();
 
     let (eco_btn, eco_wrap) = build_mode_card(
@@ -250,84 +316,55 @@ pub fn build_page() -> gtk::Box {
     page.append(&perf_box);
     page.append(&perf_error_box);
 
-    // Power sync controls right below the mode cards (Row 1: System PM sync / external PM notice; Row 2: opt-in Battery Eco sync)
-    let power_sync_group = adw::PreferencesGroup::builder().margin_bottom(26).build();
-
-    let sys_sync_row = adw::ActionRow::builder()
-        .title(i18n::t("perf_sys_sync_title"))
-        .subtitle(i18n::t("perf_sys_sync_sub"))
-        .build();
-    let sys_mgr_badge = gtk::Label::builder()
-        .css_classes(["badge-neutral"])
-        .valign(gtk::Align::Center)
-        .visible(false)
-        .build();
-    let sys_sync_switch = gtk::Switch::builder()
-        .valign(gtk::Align::Center)
-        .active(true)
-        .build();
-    sys_sync_row.add_suffix(&sys_mgr_badge);
-    sys_sync_row.add_suffix(&sys_sync_switch);
-    sys_sync_row.set_activatable_widget(Some(&sys_sync_switch));
-    power_sync_group.add(&sys_sync_row);
-
-    let bat_sync_row = adw::SwitchRow::builder()
-        .title(i18n::t("perf_bat_sync_title"))
-        .subtitle(i18n::t("perf_bat_sync_sub"))
-        .active(false)
-        .build();
-    power_sync_group.add(&bat_sync_row);
-    page.append(&power_sync_group);
-
     let syncing_toggles = Rc::new(std::cell::Cell::new(false));
     {
         let st = syncing_toggles.clone();
-        sys_sync_switch.connect_active_notify(move |sw| {
+        sys_sync_btn.connect_toggled(move |btn| {
             if !st.get() {
-                daemon_client::set_system_power_sync_sync(sw.is_active());
+                daemon_client::set_system_power_sync_sync(btn.is_active());
             }
         });
     }
     {
         let st = syncing_toggles.clone();
-        bat_sync_row.connect_active_notify(move |row| {
+        bat_sync_btn.connect_toggled(move |btn| {
             if !st.get() {
-                daemon_client::set_ac_auto_switch_sync(row.is_active());
+                daemon_client::set_ac_auto_switch_sync(btn.is_active());
             }
         });
     }
 
     let apply_power_sync_state = {
-        let sys_row = sys_sync_row.clone();
-        let sys_sw = sys_sync_switch.clone();
-        let sys_badge = sys_mgr_badge.clone();
-        let bat_row = bat_sync_row.clone();
+        let sys_btn = sys_sync_btn.clone();
+        let sys_lbl = sys_sync_lbl.clone();
+        let sys_tip = sys_sync_tip;
+        let bat_btn = bat_sync_btn.clone();
         let st = syncing_toggles.clone();
         move |sys_sync: bool, bat_sync: bool, ext_mgr: Option<&str>| {
             st.set(true);
             match ext_mgr.filter(|m| !m.trim().is_empty()) {
                 Some(mgr) => {
-                    sys_sw.set_visible(false);
-                    sys_row.set_activatable_widget(None::<&gtk::Widget>);
-                    sys_row.set_subtitle(&format_managed_by_subtitle(
+                    if sys_btn.is_active() {
+                        sys_btn.set_active(false);
+                    }
+                    sys_btn.set_sensitive(false);
+                    sys_lbl.set_label(mgr);
+                    sys_btn.set_tooltip_text(Some(&format_managed_by_subtitle(
                         i18n::t("perf_sys_managed_by"),
                         mgr,
-                    ));
-                    sys_badge.set_label(mgr);
-                    sys_badge.set_visible(true);
+                    )));
                 }
                 None => {
-                    sys_badge.set_visible(false);
-                    sys_row.set_subtitle(i18n::t("perf_sys_sync_sub"));
-                    if sys_sw.is_active() != sys_sync {
-                        sys_sw.set_active(sys_sync);
+                    sys_btn.set_sensitive(true);
+                    sys_lbl.set_label(i18n::t("perf_sys_sync_short"));
+                    sys_btn.set_tooltip_text(Some(&sys_tip));
+                    if sys_btn.is_active() != sys_sync {
+                        sys_btn.set_active(sys_sync);
                     }
-                    sys_sw.set_visible(true);
-                    sys_row.set_activatable_widget(Some(&sys_sw));
                 }
             }
-            if bat_row.is_active() != bat_sync {
-                bat_row.set_active(bat_sync);
+            if bat_btn.is_active() != bat_sync {
+                bat_btn.set_active(bat_sync);
             }
             st.set(false);
         }

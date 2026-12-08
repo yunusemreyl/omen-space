@@ -86,11 +86,32 @@ pub async fn find_hp_hwmon() -> Option<PathBuf> {
     None
 }
 
+async fn is_gpu_hwmon_dir(hwmon_dir: &Path) -> bool {
+    if let Some(name) = sysfs_read_str(hwmon_dir.join("name")).await {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("amdgpu")
+            || lower.contains("radeon")
+            || lower.contains("nouveau")
+            || lower.contains("nvidia")
+            || lower.contains("i915")
+            || lower.contains("xe")
+        {
+            return true;
+        }
+    }
+    if let Some(class) = sysfs_read_str(hwmon_dir.join("device/class")).await {
+        if class.to_ascii_lowercase().starts_with("0x03") {
+            return true;
+        }
+    }
+    false
+}
+
 async fn find_fallback_path(hwmon_path: &Path, fan_num: u32) -> Option<PathBuf> {
     if let Ok(entries) = glob("/sys/class/hwmon/hwmon*/fan*_input") {
         for entry in entries.filter_map(Result::ok) {
             if let Some(parent) = entry.parent() {
-                if parent == hwmon_path {
+                if parent == hwmon_path || is_gpu_hwmon_dir(parent).await {
                     continue;
                 }
             }

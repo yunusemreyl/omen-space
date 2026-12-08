@@ -4,16 +4,44 @@
 
 use gtk::glib;
 use gtk::prelude::*;
+use libadwaita as adw;
 
 use crate::i18n;
 use crate::settings_backup_ui::on_runtime;
 
+fn apply_badge(lbl: &gtk::Label, text: &str, class_name: &str) {
+    lbl.set_label(text);
+    lbl.set_css_classes(&[class_name]);
+    lbl.set_tooltip_text(Some(text));
+}
+
 pub(super) fn build() -> gtk::Box {
     let section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(6)
+        .spacing(10)
+        .css_classes(["os-panel"])
         .build();
+
+    let card_hdr = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    card_hdr.append(
+        &gtk::Image::builder()
+            .icon_name("preferences-system-network-symbolic")
+            .pixel_size(17)
+            .build(),
+    );
+    card_hdr.append(
+        &gtk::Label::builder()
+            .label(i18n::t("mon_net_controls"))
+            .css_classes(["os-panel-title"])
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .build(),
+    );
+    section.append(&card_hdr);
+    section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     let head = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -21,12 +49,13 @@ pub(super) fn build() -> gtk::Box {
         .build();
     let title_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
         .hexpand(true)
         .build();
     title_box.append(
         &gtk::Label::builder()
             .label(i18n::t("net_lag_title"))
-            .css_classes(["os-mon-key"])
+            .css_classes(["os-storage-title"])
             .halign(gtk::Align::Start)
             .build(),
     );
@@ -41,6 +70,14 @@ pub(super) fn build() -> gtk::Box {
             .build(),
     );
     head.append(&title_box);
+    let status = gtk::Label::builder()
+        .label(i18n::t("net_lag_off"))
+        .css_classes(["badge-neutral"])
+        .valign(gtk::Align::Center)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(38)
+        .build();
+    head.append(&status);
     let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
     head.append(&switch);
     section.append(&head);
@@ -54,6 +91,11 @@ pub(super) fn build() -> gtk::Box {
     };
     let down = spin(i18n::t("net_lag_zero_tip"));
     let up = spin(i18n::t("net_lag_zero_tip"));
+    let lag_cfg_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .visible(false)
+        .build();
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
@@ -82,9 +124,9 @@ pub(super) fn build() -> gtk::Box {
         .hexpand(true)
         .build();
     row.append(&apply);
-    section.append(&row);
+    lag_cfg_box.append(&row);
 
-    section.append(
+    lag_cfg_box.append(
         &gtk::Label::builder()
             .label(i18n::t("net_lag_hint"))
             .css_classes(["os-panel-sub"])
@@ -94,15 +136,7 @@ pub(super) fn build() -> gtk::Box {
             .xalign(0.0)
             .build(),
     );
-    let status = gtk::Label::builder()
-        .label("")
-        .css_classes(["os-mon-kv-val"])
-        .halign(gtk::Align::Start)
-        .wrap(true)
-        .max_width_chars(80)
-        .xalign(0.0)
-        .build();
-    section.append(&status);
+    section.append(&lag_cfg_box);
 
     // ── Game traffic priority (step 3) ───────────────────────────────────
     section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -112,12 +146,13 @@ pub(super) fn build() -> gtk::Box {
         .build();
     let g_title = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
         .hexpand(true)
         .build();
     g_title.append(
         &gtk::Label::builder()
             .label(i18n::t("net_game_title"))
-            .css_classes(["os-mon-key"])
+            .css_classes(["os-storage-title"])
             .halign(gtk::Align::Start)
             .build(),
     );
@@ -132,17 +167,28 @@ pub(super) fn build() -> gtk::Box {
             .build(),
     );
     g_head.append(&g_title);
+    let g_status = gtk::Label::builder()
+        .label(i18n::t("net_lag_off"))
+        .css_classes(["badge-neutral"])
+        .valign(gtk::Align::Center)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(38)
+        .build();
+    g_head.append(&g_status);
     let g_switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
     g_head.append(&g_switch);
     section.append(&g_head);
+
     let g_launch = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
+        .visible(false)
         .build();
     g_launch.append(
         &gtk::Label::builder()
             .label(i18n::t("net_game_launch"))
             .css_classes(["os-panel-sub"])
+            .valign(gtk::Align::Center)
             .build(),
     );
     g_launch.append(
@@ -150,18 +196,23 @@ pub(super) fn build() -> gtk::Box {
             .label(omen_types::GAME_RUN_LAUNCH_OPTION)
             .css_classes(["os-mon-kv-val", "monospace"])
             .selectable(true)
+            .valign(gtk::Align::Center)
             .build(),
     );
-    section.append(&g_launch);
-    let g_status = gtk::Label::builder()
-        .label("")
-        .css_classes(["os-mon-kv-val"])
-        .halign(gtk::Align::Start)
-        .wrap(true)
-        .max_width_chars(80)
-        .xalign(0.0)
+    let copy_btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text(i18n::t("mux_copy_btn"))
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
         .build();
-    section.append(&g_status);
+    copy_btn.connect_clicked(|b| {
+        b.clipboard().set_text(omen_types::GAME_RUN_LAUNCH_OPTION);
+        if let Some(win) = b.root().and_downcast::<adw::ApplicationWindow>() {
+            crate::toast::show(&win, i18n::t("mux_copied"));
+        }
+    });
+    g_launch.append(&copy_btn);
+    section.append(&g_launch);
 
     // ── Dual Force (step 5) ──────────────────────────────────────────────
     section.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -171,12 +222,13 @@ pub(super) fn build() -> gtk::Box {
         .build();
     let d_title = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
         .hexpand(true)
         .build();
     d_title.append(
         &gtk::Label::builder()
             .label(i18n::t("net_dual_title"))
-            .css_classes(["os-mon-key"])
+            .css_classes(["os-storage-title"])
             .halign(gtk::Align::Start)
             .build(),
     );
@@ -191,18 +243,17 @@ pub(super) fn build() -> gtk::Box {
             .build(),
     );
     d_head.append(&d_title);
+    let d_status = gtk::Label::builder()
+        .label(i18n::t("net_lag_off"))
+        .css_classes(["badge-neutral"])
+        .valign(gtk::Align::Center)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(38)
+        .build();
+    d_head.append(&d_status);
     let d_switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
     d_head.append(&d_switch);
     section.append(&d_head);
-    let d_status = gtk::Label::builder()
-        .label("")
-        .css_classes(["os-mon-kv-val"])
-        .halign(gtk::Align::Start)
-        .wrap(true)
-        .max_width_chars(80)
-        .xalign(0.0)
-        .build();
-    section.append(&d_status);
 
     // Ignore switch notifications caused by loading the current state.
     let loading = std::rc::Rc::new(std::cell::Cell::new(true));
@@ -217,21 +268,55 @@ pub(super) fn build() -> gtk::Box {
             g_switch.clone(),
             g_status.clone(),
         );
-        let (d_switch, d_status) = (d_switch.clone(), d_status.clone());
+        let (d_switch, d_status, lag_cfg_box, g_launch) = (
+            d_switch.clone(),
+            d_status.clone(),
+            lag_cfg_box.clone(),
+            g_launch.clone(),
+        );
         move |res: Result<omen_types::ShapingStatus, String>| {
             loading.set(true);
             match res {
                 Ok(st) => {
                     switch.set_active(st.enabled);
+                    lag_cfg_box.set_visible(st.enabled);
                     down.set_value(st.download_mbit as f64);
                     up.set_value(st.upload_mbit as f64);
-                    status.set_label(&status_text(&st));
+                    let st_cls = if !st.tools_available || st.error.is_some() {
+                        "badge-warn"
+                    } else if st.active {
+                        "badge-ok"
+                    } else {
+                        "badge-neutral"
+                    };
+                    apply_badge(&status, &status_text(&st), st_cls);
+
                     g_switch.set_active(st.game_priority);
-                    g_status.set_label(&game_status_text(&st));
+                    g_launch.set_visible(st.game_priority);
+                    let g_cls = if st.game_priority && (!st.enabled || st.game_error.is_some()) {
+                        "badge-warn"
+                    } else if st.game_priority {
+                        "badge-ok"
+                    } else {
+                        "badge-neutral"
+                    };
+                    apply_badge(&g_status, &game_status_text(&st), g_cls);
+
                     d_switch.set_active(st.dual_force);
-                    d_status.set_label(&dual_status_text(&st));
+                    let d_cls = if st.dual_force && (!st.dual_active || st.dual_error.is_some()) {
+                        "badge-warn"
+                    } else if st.dual_active {
+                        "badge-ok"
+                    } else {
+                        "badge-neutral"
+                    };
+                    apply_badge(&d_status, &dual_status_text(&st), d_cls);
                 }
-                Err(e) => status.set_label(&format!("{}: {}", i18n::t("net_lag_error"), e)),
+                Err(e) => apply_badge(
+                    &status,
+                    &format!("{}: {}", i18n::t("net_lag_error"), e),
+                    "badge-warn",
+                ),
             }
             loading.set(false);
         }
@@ -277,8 +362,9 @@ pub(super) fn build() -> gtk::Box {
         apply.connect_clicked(move |_| submit());
     }
     {
-        let loading = loading.clone();
+        let (loading, lag_cfg_box) = (loading.clone(), lag_cfg_box.clone());
         switch.connect_active_notify(move |sw| {
+            lag_cfg_box.set_visible(sw.is_active());
             debug_log(&format!(
                 "switch -> {} (loading={})",
                 sw.is_active(),
@@ -304,8 +390,9 @@ pub(super) fn build() -> gtk::Box {
         });
     }
     {
-        let show = show.clone();
+        let (show, g_launch) = (show.clone(), g_launch.clone());
         g_switch.connect_active_notify(move |sw| {
+            g_launch.set_visible(sw.is_active());
             if loading.get() {
                 return;
             }

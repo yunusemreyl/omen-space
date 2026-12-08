@@ -65,7 +65,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("editing_preset", "Editando preajuste: {}"),
     ("save", "Guardar"),
     ("delete", "Eliminar"),
-    ("monitoring_desc", "Supervisa en tiempo real el uso de CPU, GPU, memoria y disco, junto con el estado del sistema."),
+    (
+        "monitoring_desc",
+        "Telemetría en tiempo real de CPU, GPU, memoria, discos, batería y controles de red.",
+    ),
     ("mon_ram", "RAM"),
     ("mon_disk", "SSD"),
     ("mon_disk_unmounted", "No montado"),
@@ -533,6 +536,12 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("perf_sys_managed_by", "La gestión de energía del sistema está controlada por {manager}."),
     ("perf_bat_sync_title", "Sincronizar con el estado de la batería"),
     ("perf_bat_sync_sub", "Cambiar a Eco al desconectar el cargador y restaurar el perfil anterior con corriente CA"),
+    ("perf_sys_sync_short", "Energía del sistema"),
+    ("perf_bat_sync_short", "Eco en batería"),
+    ("mon_tab_hardware", "Hardware"),
+    ("mon_tab_network", "Red"),
+    ("mon_compute_heading", "CPU y Gráficos"),
+    ("mon_net_controls", "Network Booster y Control de Tráfico"),
 ];
 
 pub(super) fn translate(key: &str) -> Option<&'static str> {

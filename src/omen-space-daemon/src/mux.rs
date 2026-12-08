@@ -199,6 +199,20 @@ pub(crate) async fn write_mux_sysfs_with_fallback(
     }
 }
 
+async fn is_drm_connector_device_suspended(entry: &Path) -> bool {
+    for rel in [
+        "device/device/power/runtime_status",
+        "device/power/runtime_status",
+    ] {
+        if let Ok(status) = tokio::fs::read_to_string(entry.join(rel)).await {
+            if status.trim().eq_ignore_ascii_case("suspended") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 async fn read_connector_vendor(entry: &Path) -> Option<String> {
     for rel in ["device/device/vendor", "device/vendor"] {
         if let Ok(vendor) = tokio::fs::read_to_string(entry.join(rel)).await {
@@ -307,6 +321,9 @@ impl MuxService {
                 if !name.contains("EDP") {
                     continue;
                 }
+                if is_drm_connector_device_suspended(&entry).await {
+                    continue;
+                }
                 let status_path = entry.join("status");
                 if let Ok(status) = tokio::fs::read_to_string(&status_path).await {
                     if status.trim() != "connected" {
@@ -398,6 +415,9 @@ impl MuxService {
 
         if let Ok(entries) = glob("/sys/class/drm/card[0-9]*-*") {
             for entry in entries.filter_map(Result::ok) {
+                if is_drm_connector_device_suspended(&entry).await {
+                    continue;
+                }
                 let status_path = entry.join("status");
                 if let Ok(status) = tokio::fs::read_to_string(&status_path).await {
                     if status.trim() != "connected" {
@@ -702,5 +722,28 @@ mod tests {
         assert!(verified2);
         assert_eq!(readback2, "1");
         assert_eq!(used2, legacy.to_string_lossy());
+    }
+
+    #[tokio::test]
+    async fn drm_connector_suspend_guard_skips_suspended_gpu() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-mux-drm-susp-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = dir.join("card2-HDMI-A-1");
+        std::fs::create_dir_all(conn.join("device/device/power")).unwrap();
+        std::fs::write(
+            conn.join("device/device/power/runtime_status"),
+            "suspended\n",
+        )
+        .unwrap();
+        assert!(is_drm_connector_device_suspended(&conn).await);
+
+        std::fs::write(conn.join("device/device/power/runtime_status"), "active\n").unwrap();
+        assert!(!is_drm_connector_device_suspended(&conn).await);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

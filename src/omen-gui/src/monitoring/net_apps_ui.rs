@@ -29,25 +29,32 @@ pub(super) fn format_kbit(kbit: u32) -> String {
 pub(super) fn build() -> gtk::Box {
     let section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(6)
+        .spacing(8)
+        .css_classes(["os-panel"])
         .build();
     let head = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
         .build();
-    let title = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .hexpand(true)
-        .build();
-    title.append(
-        &gtk::Label::builder()
-            .label(i18n::t("net_apps_title"))
-            .css_classes(["os-mon-key"])
-            .halign(gtk::Align::Start)
+    head.append(
+        &gtk::Image::builder()
+            .icon_name("network-transmit-receive-symbolic")
+            .pixel_size(17)
             .build(),
     );
-    title.append(
+    head.append(
+        &gtk::Label::builder()
+            .label(i18n::t("net_apps_title"))
+            .css_classes(["os-panel-title"])
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .build(),
+    );
+    let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    head.append(&switch);
+    section.append(&head);
+
+    section.append(
         &gtk::Label::builder()
             .label(i18n::t("net_apps_desc"))
             .css_classes(["os-panel-sub"])
@@ -57,14 +64,17 @@ pub(super) fn build() -> gtk::Box {
             .xalign(0.0)
             .build(),
     );
-    head.append(&title);
-    let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
-    head.append(&switch);
-    section.append(&head);
+
+    let list_sep = gtk::Separator::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .visible(false)
+        .build();
+    section.append(&list_sep);
 
     let list = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
+        .visible(false)
         .build();
     section.append(&list);
 
@@ -140,32 +150,41 @@ pub(super) fn build() -> gtk::Box {
 
     // Initial state.
     {
-        let (switch, loading, refresh, list) = (
+        let (switch, loading, refresh, list, list_sep) = (
             switch.clone(),
             loading.clone(),
             refresh.clone(),
             list.clone(),
+            list_sep.clone(),
         );
         glib::spawn_future_local(async move {
             if let Ok(st) = on_runtime(crate::daemon_client::get_shaping_async()).await {
                 switch.set_active(st.app_monitor);
             }
-            list.set_visible(switch.is_active());
+            let active = switch.is_active();
+            list_sep.set_visible(active);
+            list.set_visible(active);
             loading.set(false);
             refresh();
         });
     }
     {
-        let (loading, refresh, list) = (loading.clone(), refresh.clone(), list.clone());
+        let (loading, refresh, list, list_sep) = (
+            loading.clone(),
+            refresh.clone(),
+            list.clone(),
+            list_sep.clone(),
+        );
         switch.connect_active_notify(move |sw| {
-            list.set_visible(sw.is_active());
+            let active = sw.is_active();
+            list_sep.set_visible(active);
+            list.set_visible(active);
             if loading.get() {
                 return;
             }
-            let en = sw.is_active();
             let refresh = refresh.clone();
             glib::spawn_future_local(async move {
-                let _ = on_runtime(crate::daemon_client::set_app_monitor_async(en)).await;
+                let _ = on_runtime(crate::daemon_client::set_app_monitor_async(active)).await;
                 refresh();
             });
         });
