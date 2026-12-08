@@ -64,7 +64,7 @@ pub struct FanState {
     pub last_written_duty: Option<u32>,
     pub last_written_duty_time: Option<std::time::Instant>,
     pub last_hw_detect_attempt: std::time::Instant,
-    pub signal_ctx: Option<zbus::SignalContext<'static>>,
+    pub signal_ctx: Option<zbus::object_server::SignalEmitter<'static>>,
 }
 
 #[derive(Clone)]
@@ -148,7 +148,7 @@ impl FanService {
         Ok(service)
     }
 
-    pub fn set_signal_ctx(&self, ctx: zbus::SignalContext<'static>) {
+    pub fn set_signal_ctx(&self, ctx: zbus::object_server::SignalEmitter<'static>) {
         let state = self.state.clone();
         tokio::spawn(async move {
             state.lock().await.signal_ctx = Some(ctx);
@@ -655,7 +655,7 @@ impl FanService {
     async fn apply_thermal_protection_toggle(
         state: &mut FanState,
         enabled: bool,
-    ) -> Option<zbus::SignalContext<'static>> {
+    ) -> Option<zbus::object_server::SignalEmitter<'static>> {
         apply_thermal_protection_toggle(state, enabled).await
     }
 }
@@ -840,7 +840,7 @@ impl FanService {
 
     #[zbus(signal)]
     pub async fn thermal_protection_alert(
-        ctxt: &zbus::SignalContext<'_>,
+        ctxt: &zbus::object_server::SignalEmitter<'_>,
         active: bool,
     ) -> zbus::Result<()>;
 }

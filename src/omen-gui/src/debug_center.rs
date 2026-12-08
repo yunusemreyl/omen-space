@@ -813,8 +813,8 @@ pub fn build_embedded(window: &adw::ApplicationWindow) -> gtk::Box {
 
     let badge_c = macro_badge.clone();
     glib::spawn_future_local(async move {
+        use futures::StreamExt;
         use omen_types::PlatformProxy;
-        use zbus::export::futures_util::StreamExt;
         if let Ok(conn) = daemon_client::get_conn().await {
             if let Ok(proxy) = PlatformProxy::new(&conn).await {
                 if let Ok(mut stream) = proxy.receive_macro_key_pressed().await {

@@ -1391,6 +1391,7 @@ dependencies = [
 name = "omen-gui"
 version = "2.8.0"
 dependencies = [
+ "futures",
  "glib",
  "glob",
  "gtk4",
