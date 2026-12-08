@@ -202,14 +202,14 @@ mod tests {
     #[test]
     fn shift_f2_opens_the_overlay_but_plain_f2_does_not() {
         use crate::hotkey_monitor::{resolve_hotkey, ModState};
-        use evdev::Key;
+        use evdev::KeyCode;
         use omen_types::hotkey::HotkeySpec;
         let binding = HotkeySpec::default();
         let mut shift = ModState::default();
         shift.update(42, true);
-        assert_eq!(Key::KEY_F2.code(), 60, "evdev KEY_F2 must stay code 60");
+        assert_eq!(KeyCode::KEY_F2.code(), 60, "evdev KEY_F2 must stay code 60");
         assert_eq!(
-            resolve_hotkey(Key::KEY_F2.code(), &shift, &binding),
+            resolve_hotkey(KeyCode::KEY_F2.code(), &shift, &binding),
             Some("overlay")
         );
         assert_eq!(resolve_hotkey(60, &shift, &binding), Some("overlay"));

@@ -1,4 +1,4 @@
-use evdev::{Device, Key};
+use evdev::{Device, KeyCode};
 use log::{info, warn};
 use omen_types::hotkey::HotkeySpec;
 use std::collections::HashMap;
@@ -244,30 +244,30 @@ impl HotkeyMonitor {
                         if let Ok(dev) = Device::open(&path) {
                             let has_prog1 = dev
                                 .supported_keys()
-                                .is_some_and(|k| k.contains(Key::KEY_PROG1));
+                                .is_some_and(|k| k.contains(KeyCode::KEY_PROG1));
                             let is_keyboard = dev.supported_keys().is_some_and(|k| {
-                                k.contains(Key::KEY_A)
-                                    || k.contains(Key::KEY_F2)
-                                    || k.contains(Key::KEY_PROG1)
-                                    || k.contains(Key::KEY_PROG2)
-                                    || k.contains(Key::KEY_PROG3)
-                                    || k.contains(Key::KEY_PROG4)
-                                    || k.contains(Key::KEY_CALC)
-                                    || k.contains(Key::KEY_F13)
-                                    || k.contains(Key::KEY_MUTE)
-                                    || k.contains(Key::KEY_VOLUMEUP)
-                                    || k.contains(Key::KEY_PLAYPAUSE)
-                                    || k.contains(Key::KEY_BRIGHTNESSUP)
-                                    || k.contains(Key::KEY_MENU)
-                                    || k.contains(Key::KEY_INSERT)
+                                k.contains(KeyCode::KEY_A)
+                                    || k.contains(KeyCode::KEY_F2)
+                                    || k.contains(KeyCode::KEY_PROG1)
+                                    || k.contains(KeyCode::KEY_PROG2)
+                                    || k.contains(KeyCode::KEY_PROG3)
+                                    || k.contains(KeyCode::KEY_PROG4)
+                                    || k.contains(KeyCode::KEY_CALC)
+                                    || k.contains(KeyCode::KEY_F13)
+                                    || k.contains(KeyCode::KEY_MUTE)
+                                    || k.contains(KeyCode::KEY_VOLUMEUP)
+                                    || k.contains(KeyCode::KEY_PLAYPAUSE)
+                                    || k.contains(KeyCode::KEY_BRIGHTNESSUP)
+                                    || k.contains(KeyCode::KEY_MENU)
+                                    || k.contains(KeyCode::KEY_INSERT)
                             });
                             let is_mouse = dev.supported_relative_axes().is_some_and(|a| {
-                                a.contains(evdev::RelativeAxisType::REL_X)
-                                    || a.contains(evdev::RelativeAxisType::REL_Y)
+                                a.contains(evdev::RelativeAxisCode::REL_X)
+                                    || a.contains(evdev::RelativeAxisCode::REL_Y)
                             });
                             let raw200_is_omen = !dev
                                 .supported_keys()
-                                .is_some_and(|k| k.contains(Key::KEY_PAUSECD));
+                                .is_some_and(|k| k.contains(KeyCode::KEY_PAUSECD));
                             if has_prog1 {
                                 omen_device_found = true;
                             }

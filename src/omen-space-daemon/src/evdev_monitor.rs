@@ -1,4 +1,4 @@
-use evdev::{Device, Key};
+use evdev::{Device, KeyCode};
 use log::{info, warn};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -45,11 +45,11 @@ pub(crate) async fn record_key_press(
 
 /// Returns `true` when an `evdev::Device` exposes a full alpha/enter keyboard report set.
 /// Accepts composite USB gaming keyboard interfaces that also advertise consumer/pointer keys (#385).
-pub fn is_keyboard_device(keys: &evdev::AttributeSetRef<Key>) -> bool {
-    keys.contains(Key::KEY_A)
-        && keys.contains(Key::KEY_Z)
-        && keys.contains(Key::KEY_SPACE)
-        && keys.contains(Key::KEY_ENTER)
+pub fn is_keyboard_device(keys: &evdev::AttributeSetRef<KeyCode>) -> bool {
+    keys.contains(KeyCode::KEY_A)
+        && keys.contains(KeyCode::KEY_Z)
+        && keys.contains(KeyCode::KEY_SPACE)
+        && keys.contains(KeyCode::KEY_ENTER)
 }
 
 impl EvdevMonitor {
