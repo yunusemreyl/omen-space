@@ -252,6 +252,7 @@ pub fn fetch_system_stats() -> SystemStats {
 
     // 2. If NVIDIA is sleeping (D3cold) OR in cooldown, DO NOT TOUCH NVML OR HWMON AT ALL
     if has_nvidia && !is_nvidia_awake {
+        try_release_nvml();
         stats.gpu_temp = 0;
         stats.gpu_pwr = -1.0;
         stats.gpu_sample_state = omen_types::GpuSampleState::Suspended;

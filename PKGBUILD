@@ -2,13 +2,19 @@
 
 pkgname=omen-space-git
 _pkgname=Omen-Space
-pkgver=2.8.0
+pkgver=2.8.1
 pkgrel=1
 pkgdesc="Advanced HP Omen/Victus laptop manager for Linux with RGB, Fan, and MUX control"
 arch=('x86_64')
 url="https://github.com/yunusemreyl/omen-space"
-license=('GPL')
+license=('GPL-3.0-only')
 depends=('dkms' 'polkit' 'gtk4' 'libadwaita' 'gtk4-layer-shell')
+optdepends=(
+    'iproute2: Network Booster tc qdisc traffic shaping'
+    'nftables: Network Booster DSCP packet prioritization'
+    'gamemode: GameMode performance integration'
+    'fwupd: Firmware update checks'
+)
 makedepends=('git' 'gcc' 'make' 'pkg-config' 'rust')
 provides=('omen-space')
 conflicts=('omen-space' 'hp-laptop-manager' 'omenctl')

@@ -756,6 +756,7 @@ fn make_kv_row(key: &str, initial: &str) -> (gtk::Box, gtk::Label) {
 
 struct NetPanel {
     panel: gtk::Box,
+    route_badge: gtk::Label,
     history: net_chart::NetHistory,
     throughput_chart: gtk::DrawingArea,
     latency_chart: gtk::DrawingArea,
@@ -793,6 +794,12 @@ fn build_network_panel() -> NetPanel {
             .hexpand(true)
             .build(),
     );
+    let route_badge = gtk::Label::builder()
+        .label(i18n::t("net_disconnected"))
+        .css_classes(["badge-neutral"])
+        .valign(gtk::Align::Center)
+        .build();
+    hdr.append(&route_badge);
     panel.append(&hdr);
 
     let adapters = gtk::Box::builder()
@@ -832,14 +839,9 @@ fn build_network_panel() -> NetPanel {
     charts.append(&latency_chart);
     panel.append(&charts);
 
-    // "Reduce lag under load" (CAKE), opt-in.
-    panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    panel.append(&net_shaping_ui::build());
-    panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    panel.append(&net_apps_ui::build());
-
     NetPanel {
         panel,
+        route_badge,
         adapter_rows: RefCell::new(Vec::new()),
         history,
         throughput_chart,
@@ -875,6 +877,23 @@ fn update_network_panel(net: &NetPanel, data: Option<&omen_types::NetworkTelemet
         return;
     };
     net.panel.set_visible(true);
+    let active_adapter = data
+        .adapters
+        .iter()
+        .find(|a| a.connected && a.default_route)
+        .or_else(|| data.adapters.iter().find(|a| a.connected));
+    if let Some(a) = active_adapter {
+        let kind = match a.kind {
+            omen_types::NetKind::Ethernet => i18n::t("net_ethernet"),
+            omen_types::NetKind::Wifi => i18n::t("net_wifi"),
+            omen_types::NetKind::Other => i18n::t("net_other"),
+        };
+        net.route_badge.set_label(&format!("{} · {}", a.name, kind));
+        net.route_badge.set_css_classes(&["badge-ok"]);
+    } else {
+        net.route_badge.set_label(i18n::t("net_disconnected"));
+        net.route_badge.set_css_classes(&["badge-neutral"]);
+    }
     net_chart::push(
         &net.history,
         net_chart::sample_from(data),
@@ -982,7 +1001,7 @@ pub fn build_monitor_page() -> gtk::Box {
     let specs = daemon_client::get_hardware_specs_sync();
     let (cpu_max_watt, gpu_max_watt) = estimate_max_watts(&specs);
 
-    // ── Header Row + Chart Metric Switcher ────────────────────────────────────
+    // ── Header Row + Section Switcher (Hardware | Network) ────────────────────
     let header_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
@@ -1014,7 +1033,67 @@ pub fn build_monitor_page() -> gtk::Box {
     );
     header_row.append(&title_col);
 
-    // ── Live System Summary Strip (Total Power · Profile · Fan · Chassis) ─────
+    let tab_pill = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(2)
+        .css_classes(["curve-pill"])
+        .valign(gtk::Align::Center)
+        .build();
+    let btn_hw = gtk::ToggleButton::builder()
+        .label(i18n::t("mon_tab_hardware"))
+        .css_classes(["curve-pill-btn"])
+        .active(true)
+        .build();
+    let btn_net = gtk::ToggleButton::builder()
+        .label(i18n::t("mon_tab_network"))
+        .css_classes(["curve-pill-btn"])
+        .group(&btn_hw)
+        .build();
+    tab_pill.append(&btn_hw);
+    tab_pill.append(&btn_net);
+    header_row.append(&tab_pill);
+    page.append(&header_row);
+
+    let mon_stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .build();
+    let hw_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(13)
+        .build();
+    let net_tab_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(13)
+        .build();
+    mon_stack.add_named(&hw_box, Some("hardware"));
+    mon_stack.add_named(&net_tab_box, Some("network"));
+    mon_stack.set_visible_child_name("hardware");
+    page.append(&mon_stack);
+
+    {
+        let st = mon_stack.downgrade();
+        btn_hw.connect_toggled(move |b| {
+            if b.is_active() {
+                if let Some(st) = st.upgrade() {
+                    st.set_visible_child_name("hardware");
+                }
+            }
+        });
+    }
+    {
+        let st = mon_stack.downgrade();
+        btn_net.connect_toggled(move |b| {
+            if b.is_active() {
+                if let Some(st) = st.upgrade() {
+                    st.set_visible_child_name("network");
+                }
+            }
+        });
+    }
+
+    // ── Live System Summary Strip (Total Power · Profile · Fan · Chassis · Net)
     let summary_strip = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(0)
@@ -1031,6 +1110,13 @@ pub fn build_monitor_page() -> gtk::Box {
         .visible(false)
         .build();
     c_chassis.set_visible(false);
+    let (c_net_sum, net_sum_val) = make_summary_cell(i18n::t("mon_network"), "──");
+    let net_sum_sep = gtk::Separator::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["os-dock-vsep"])
+        .visible(false)
+        .build();
+    c_net_sum.set_visible(false);
 
     summary_strip.append(&c_tot);
     summary_strip.append(
@@ -1049,6 +1135,8 @@ pub fn build_monitor_page() -> gtk::Box {
     summary_strip.append(&c_fan);
     summary_strip.append(&chassis_sep);
     summary_strip.append(&c_chassis);
+    summary_strip.append(&net_sum_sep);
+    summary_strip.append(&c_net_sum);
 
     // Poll active power profile & fan mode for the summary strip
     {
@@ -1117,11 +1205,24 @@ pub fn build_monitor_page() -> gtk::Box {
         &gpu_panel.drawing_area,
         &active_metric,
     );
-    header_row.append(&metric_pill);
+    let compute_hdr = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    compute_hdr.append(
+        &gtk::Label::builder()
+            .label(i18n::t("mon_compute_heading"))
+            .css_classes(["os-section-header"])
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build(),
+    );
+    compute_hdr.append(&metric_pill);
 
-    page.append(&header_row);
-    page.append(&summary_strip);
-    page.append(&proc_row);
+    hw_box.append(&summary_strip);
+    hw_box.append(&compute_hdr);
+    hw_box.append(&proc_row);
 
     // ── Lower Split: Memory & Storage (Left) + Battery & Power (Right) ────────
     let lower_row = gtk::Box::builder()
@@ -1267,17 +1368,19 @@ pub fn build_monitor_page() -> gtk::Box {
     bat_panel.append(&bat_details);
 
     lower_row.append(&bat_panel);
-    page.append(&lower_row);
+    hw_box.append(&lower_row);
 
-    // ── Network: adapters + latency ───────────────────────────────────────────
+    // ── Network tab: live telemetry + booster controls + per-app limits ───────
     let net = build_network_panel();
-    page.append(&net.panel);
+    net_tab_box.append(&net.panel);
+    net_tab_box.append(&net_shaping_ui::build());
+    net_tab_box.append(&net_apps_ui::build());
     {
         // Pings only run while a client asks for them: renew every 10 s while
-        // this page is on screen (the daemon stops 30 s after the last call).
-        let page_w = page.downgrade();
+        // the Network tab is on screen (the daemon stops 30 s after the last call).
+        let net_tab_w = net_tab_box.downgrade();
         let tick = move || {
-            if page_w.upgrade().is_some_and(|p| p.is_mapped()) {
+            if net_tab_w.upgrade().is_some_and(|b| b.is_mapped()) {
                 crate::daemon_client::watch_network();
             }
         };
@@ -1286,8 +1389,7 @@ pub fn build_monitor_page() -> gtk::Box {
             tick();
             glib::ControlFlow::Continue
         });
-        let page_m = page.clone();
-        page_m.connect_map(|_| crate::daemon_client::watch_network());
+        net_tab_box.connect_map(|_| crate::daemon_client::watch_network());
     }
 
     // ── Quiet Hardware & Firmware Metadata Strip ──────────────────────────────
@@ -1333,7 +1435,7 @@ pub fn build_monitor_page() -> gtk::Box {
             );
             meta_strip.append(&item);
         }
-        page.append(&meta_strip);
+        hw_box.append(&meta_strip);
     }
 
     // ── Live History Buffers + Chart Callbacks ────────────────────────────────
@@ -1389,6 +1491,30 @@ pub fn build_monitor_page() -> gtk::Box {
         } else {
             chassis_sep.set_visible(false);
             c_chassis.set_visible(false);
+        }
+
+        if let Some(ref net_data) = stats.network {
+            net_sum_sep.set_visible(true);
+            c_net_sum.set_visible(true);
+            let (rx, tx, any_conn) = net_data
+                .adapters
+                .iter()
+                .filter(|a| a.connected)
+                .fold((0.0_f64, 0.0_f64, false), |(r, t, _), a| {
+                    (r + a.rx_bps.max(0.0), t + a.tx_bps.max(0.0), true)
+                });
+            if any_conn {
+                net_sum_val.set_label(&format!(
+                    "↓ {}  ↑ {}",
+                    omen_types::format_rate(rx),
+                    omen_types::format_rate(tx)
+                ));
+            } else {
+                net_sum_val.set_label(i18n::t("net_disconnected"));
+            }
+        } else {
+            net_sum_sep.set_visible(false);
+            c_net_sum.set_visible(false);
         }
 
         // Throttle detection

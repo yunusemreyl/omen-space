@@ -66,7 +66,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("editing_preset", "Düzenleniyor: {}"),
     ("save", "Kaydet"),
     ("delete", "Sil"),
-    ("monitoring_desc", "Gerçek zamanlı CPU, GPU, Bellek ve Disk kullanım verileri ile sistem durumunu izleyin."),
+    (
+        "monitoring_desc",
+        "Gerçek zamanlı CPU, GPU, bellek, disk, pil telemetrisi ve ağ gecikme kontrolleri.",
+    ),
     ("mon_ram", "RAM"),
     ("mon_disk", "SSD"),
     ("mon_disk_unmounted", "bağlı değil"),
@@ -533,6 +536,12 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("perf_sys_managed_by", "Sistem güç yönetimi {manager} tarafından yönetilmektedir."),
     ("perf_bat_sync_title", "Pil Durumuyla Senkronize Et"),
     ("perf_bat_sync_sub", "Şarjdan çekildiğinde Eco (güç tasarrufu) moduna geç, şarja takıldığında önceki profili geri yükle"),
+    ("perf_sys_sync_short", "Sistem Gücü"),
+    ("perf_bat_sync_short", "Pil Eco"),
+    ("mon_tab_hardware", "Donanım"),
+    ("mon_tab_network", "Ağ"),
+    ("mon_compute_heading", "İşlemci ve Grafik"),
+    ("mon_net_controls", "Ağ Hızlandırıcı ve Trafik Kontrolleri"),
 ];
 
 pub(super) fn translate(key: &str) -> Option<&'static str> {

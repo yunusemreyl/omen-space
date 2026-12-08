@@ -47,6 +47,7 @@ fn main() {
     }
 
     omen_types::repair_graphical_session_env();
+    omen_types::configure_dgpu_safe_renderer();
 
     // Prefer Wayland, but fall back to X11 instead of panicking on an X11-only session.
     // An explicit GDK_BACKEND from the user's environment always wins.

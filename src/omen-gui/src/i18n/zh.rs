@@ -66,7 +66,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("editing_preset", "正在编辑预设：{}"),
     ("save", "保存"),
     ("delete", "删除"),
-    ("monitoring_desc", "实时监控 CPU、GPU、内存和磁盘使用率及系统状态。"),
+    (
+        "monitoring_desc",
+        "实时监控 CPU、GPU、内存、磁盘、电池状态与网络流量控制。",
+    ),
     ("mon_ram", "内存"),
     ("mon_disk", "固态硬盘"),
     ("mon_disk_unmounted", "未挂载"),
@@ -532,6 +535,12 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("perf_sys_managed_by", "当前系统电源管理由 {manager} 接管。"),
     ("perf_bat_sync_title", "随电池供电状态自动切换"),
     ("perf_bat_sync_sub", "拔掉电源时自动切换至节能模式，接通交流电源后恢复原模式"),
+    ("perf_sys_sync_short", "系统电源同步"),
+    ("perf_bat_sync_short", "电池自动节能"),
+    ("mon_tab_hardware", "硬件监控"),
+    ("mon_tab_network", "网络与加速"),
+    ("mon_compute_heading", "处理器与显卡"),
+    ("mon_net_controls", "网络加速与流量控制"),
 ];
 
 pub(super) fn translate(key: &str) -> Option<&'static str> {

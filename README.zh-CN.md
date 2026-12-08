@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.8.0-e11d48?style=flat-square" alt="版本 v2.8.0" />
+      <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.8.1-e11d48?style=flat-square" alt="版本 v2.8.1" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-10b981?style=flat-square" alt="许可证" />
@@ -33,11 +33,11 @@
 
 | 模块 | 核心功能 |
 | :--- | :--- |
-| **性能与散热** | `Eco`、`Balanced` 与 `Performance` BIOS 温控模式；智能 `Auto` 散热、`Max` 全速模式、支持一键保存 **新建预设** 的独立 CPU & GPU 多点自定义风扇曲线、**交由 EC 控制**、风扇除尘模式以及无边框**底部固定遥测栏**（`CPU`、`GPU`、`RAM`、`NVMe`、`电池`）。 |
-| **系统监控** | CPU 与 GPU 实时 60 秒 **功耗 / 温度 / 负载** 面积图、实时整机功耗与当前模式摘要条、分盘符存储占用（`NVMe`/`SSD`/`HDD`）、详细**电池与功耗**健康遥测以及固件信息（`OS`、`BIOS`、`EC`、`NVIDIA`）。 |
+| **性能与散热** | `Eco`、`Balanced` 与 `Performance` BIOS 温控模式；**性能模式**标题栏内置紧凑的 **系统电源同步** 与 **电池省电** 开关（支持 `TLP`/`auto-cpufreq` 识别），智能 `Auto` 散热、`Max` 全速模式、支持一键保存 **新建预设** 的独立 CPU & GPU 多点自定义风扇曲线、**交由 EC 控制**、风扇除尘模式以及无边框**底部固定遥测栏**（`CPU`、`GPU`、`RAM`、`NVMe`、`电池`）。 |
+| **系统监控** | 分段式 **硬件 \| 网络** 标签页、包含实时 **网络** 速率的顶部摘要条；CPU 与 GPU 60 秒 **功耗 / 温度 / 负载** 面积图、分盘符存储与电池健康遥测、固件信息（`OS`、`BIOS`、`EC`、`NVIDIA`）以及可选的 **Network Booster**（`CAKE` 降延迟、游戏优先、`Dual Force` 与按应用限速）。 |
 | **功耗与电池** | 支持滞回控制（`stop`/`start` 阈值、关机 `hold` 保护、单次 100% 旁路）的 HP WMI `0x2B` / 原生电池充电限制器、实时 Intel RAPL `PL1`/`PL2` 功耗墙、`TCC Offset`、MSR 降压（含 `UV_LOCK` 检测）、GPU Dynamic Boost（`cTGP`/`PPAB`）与 AMD Ryzen SMU 调校。 |
 | **显卡切换（MUX 与 PRIME）** | 基于 BIOS `/sys/devices/platform/hp-wmi/gpu_mux_supported_modes` 的硬件级 **混合（Hybrid）**、**独显直连（Discrete）**、**Advanced Optimus** 与 **纯核显（Integrated）** 切换、实时显示输出路由、被动 `D3cold` 状态检测以及一键复制 Steam/应用 **PRIME Offload** 启动命令。 |
-| **RGB 灯效工作室** | 支持 OMEN 4 分区、Victus 单区、机身灯条（Lightbar）、桌面 RGB 与 HID 单键 RGB（Darfon `0d62:54bf` / `0d62:30bf` + Primax `0xFF13` McuSDK2），具备守护进程同步预览、命名单键预设、物理灯位校准、EN/DE/TR-Q/IT 键盘布局选择与低延迟灯效动画。 |
+| **RGB 灯效工作室** | 支持 OMEN 4 分区、Victus 单区、机身灯条（Lightbar）、桌面 RGB 与 HID 单键 RGB（Darfon `0d62:54bf` / `0d62:30bf` + Primax `0xFF13` McuSDK2），具备守护进程同步预览、命名单键预设、物理灯位校准、系统键盘布局自动识别（`EN`/`DE`/`TR-Q`/`IT`/`ES`）与低延迟灯效动画。 |
 | **快捷控制浮窗（默认 `Shift+F2`，可自定义）** | 原生 Libadwaita 悬浮面板，支持快捷键操作（`1–3`、`Q/W/E`）、多设备 evdev 热键监听，并与系统托盘及主界面实时同步遥测条。 |
 | **统一设置中心** | 简洁的 **常规 \| 更新 \| 诊断** 分栏，提供一键生成 GitHub **完整系统信息导出**、OTA + `fwupd`（LVFS）更新检查、冲突服务检测、Feral GameMode 自动联动、单文件设置备份/恢复以及按应用自动切换配置。 |
 
@@ -131,7 +131,16 @@ sudo ./setup.sh uninstall   # 干净移除守护进程、界面与 DKMS 模块
 
 ---
 
-## v2.8.0 更新亮点
+## v2.8.1 更新亮点
+
+- **性能页紧凑电源同步开关：** 移除占空间的独立两行开关卡片，将 **系统电源同步** 与 **电池省电** 精简为**性能模式**标题栏右侧的紧凑开关按钮，保留完整悬浮提示与 `TLP` / `auto-cpufreq` 检测。
+- **系统监控 `硬件 | 网络` 分栏重构：** 顶部加入分段式 **硬件 \| 网络** 切换栏与实时 **网络** 速率摘要格；将 Network Booster 拆分为 3 张独立卡片，支持渐进式展开、状态徽章与一键复制 `omen-cli game-run`（带 Toast 提示），并将 `SysMon.WatchNetwork` ICMP 探测严格限制在 **网络** 页可见期间执行。
+- **RGB 灯效工作室自动识别键盘布局：** 移除手动布局下拉框；`KeyboardLayout::detect_system()` 自动从 GNOME/GTK、KDE `kxkbrc`、COSMIC、Hyprland/Sway/labwc、`/etc/default/keyboard` / `vconsole.conf` 与纯 X11 读取并匹配 `EN`、`DE`、`TR-Q`、`IT`、`ES`。
+- **混合显卡 `D3cold` 防唤醒保护与依赖维护（`#468`–`#473`）：** `omen-gui` / `omen-overlay` 在混合显卡环境下默认使用 `GSK_RENDERER=gl`，守护进程通过 sysfs `runtime_status`、DRM 挂起检查与被动 PCI/hwmon 读取避免唤醒处于 `D3cold` 的独显（同步升级 `zbus 5.19`、`evdev 0.13.2` 及 `PKGBUILD` / `flake.nix`）。
+
+---
+
+## 历史版本：v2.8.0
 
 - **Linux Network Booster 网络套件（`#458`–`#464`，可选开启，由 [@EttoreCSenatore](https://github.com/EttoreCSenatore) 贡献）：**
   - **网络监视器与历史图表（`#459`）：** 物理网卡识别、实时吞吐量、按需 ICMP 网关与互联网（`1.1.1.1`）延迟/抖动/丢包监测（`SysMon.WatchNetwork`）、3 分钟 Cairo 历史曲线与 `omen-cli system network`。
@@ -140,16 +149,6 @@ sudo ./setup.sh uninstall   # 干净移除守护进程、界面与 DKMS 模块
   - **按应用用量与限速（`#462`）：** 基于 `app.slice` systemd 单元实时统计每个桌面应用的速率并支持按方向设置带宽上限（`omen-cli system apps` / `app-limit`）。
   - **Dual Force 双链路分流（`#463`）：** 基于 IPv4 策略路由将游戏连接分流至有线以太网、其余流量分流至 Wi-Fi，并具备 VPN、`rp_filter=1` 与规则/路由表冲突防护（`omen-cli system dual-force`）。
 - **修复 Primax `0461:4F03` `Reactive` / `Ripple` 按键常亮卡死（`#465`、`#385`、`#455`）：** 将 HID 报告分包间隔调整为 1 ms，在保留静止状态即时响应的同时维持连续输入 40 FPS 节拍，并在灯效淡出全黑 120 ms 后触发一次绕过缓存的整帧刷新，避免末包丢失导致按键持续点亮。
-
----
-
-## 历史版本：v2.7.0
-
-- **标准 `/sys/class/leds` 驱动迁移与后续优化（`#419`、`#442`、`#443`）：** 将 `hp-omen-extra` 的键盘与灯带 RGB 全面迁移至 `led-class-multicolor`（支持 12 ms WMI 合并写入），通过 `omen::kbd_backlight` 恢复 KDE/GNOME 键盘亮度滑块同步，保持 40 ms 动画帧率，修复单键背光 OMEN MAX 灯带控制，并为 `8D41` 启用单键 HID 路由（`#451`）。
-- **意大利语（`Italiano (IT)`）本地化与 IT 键盘布局（`#454`）：** 由 [@has2903](https://github.com/has2903) 贡献完整的 `omen-gui` 与 `omen-overlay` 意大利语翻译及 RGB 工作室 `IT` 物理键位布局。
-- **交互式自定义风扇曲线编辑（`#456`）：** 支持在性能页面与自定义预设编辑器中双击添加控制点（2–16 个）、右键删除控制点，以及在相邻温度点之间水平和垂直拖动（由 [@has2903](https://github.com/has2903) 贡献）。
-- **分通道更新器（`#447`、`#449`）：** 在 `setup.sh`、`install.sh`、`omen-gui` 与 `omen-space-daemon` 中严格区分 `stable`（正式发行版标签）与 `canary`（`main` 提交）更新通道，从上游仓库拉取更新并保护本地标签。
-- **RGB、独立显卡功耗、热键、图标与机型修复（`#444`、`#445`、`#446`、`#448`、`#450`、`#452`、`#453`）：** 每秒定期刷新静态单键颜色，修复关闭背光状态下切换灯效崩溃及桌面息屏后重启不亮问题，无客户端连接时跳过 NVML 轮询以维持 `D3cold` 休眠，屏蔽蓝牙 AVRCP 耳机 `KEY_PLAYCD`（`200`）误触发 OMEN 键，为 KDE/Breeze 添加 `Adwaita` 图标回退并替换无效图标名，修正灯带开关文案，并完成 OMEN 16 `8A4D` 主板认证。
 
 ---
 

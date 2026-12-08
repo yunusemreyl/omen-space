@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/yunusemreyl/omen-space/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v2.8.0-e11d48?style=flat-square" alt="Release v2.8.0" />
+      <img src="https://img.shields.io/badge/Release-v2.8.1-e11d48?style=flat-square" alt="Release v2.8.1" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPL--3.0-10b981?style=flat-square" alt="License" />
@@ -33,11 +33,11 @@
 
 | Module | Capabilities |
 | :--- | :--- |
-| **Performance & Cooling** | `Eco`, `Balanced`, and `Performance` BIOS thermal profiles; software-smart `Auto` cooling, `Max` fan mode, independent CPU & GPU custom multi-point fan curves with one-click **New Preset** creation, **Delegate to EC**, fan dust-cleaning mode, and a boxless **pinned bottom telemetry dock** (`CPU`, `GPU`, `RAM`, `NVMe`, `Battery`). |
-| **System Monitor** | Live **Power / Temp / Load** 60-second area charts for CPU & GPU, live system power & active mode summary strip, per-drive storage utilization (`NVMe`/`SSD`/`HDD`), detailed **Battery & Power** health telemetry, and firmware metadata (`OS`, `BIOS`, `EC`, `NVIDIA`). |
+| **Performance & Cooling** | `Eco`, `Balanced`, and `Performance` BIOS thermal profiles; compact **System PM** and **Battery Eco** header sync toggles (`TLP`/`auto-cpufreq` aware), software-smart `Auto` cooling, `Max` fan mode, independent CPU & GPU custom multi-point fan curves with one-click **New Preset** creation, **Delegate to EC**, fan dust-cleaning mode, and a boxless **pinned bottom telemetry dock** (`CPU`, `GPU`, `RAM`, `NVMe`, `Battery`). |
+| **System Monitor** | Segmented **Hardware \| Network** tabs with live power, modes, and **Network** throughput summary strip; 60-second **Power / Temp / Load** charts for CPU & GPU, drive/battery telemetry, firmware metadata (`OS`, `BIOS`, `EC`, `NVIDIA`), and opt-in **Network Booster** (`CAKE` lag reduction, game traffic priority, `Dual Force`, per-app bandwidth caps). |
 | **Power & Battery** | HP WMI `0x2B` / native battery charge limiter with hysteresis (`stop`/`start` thresholds, shutdown `hold` protection, one-shot 100% bypass), real-time Intel RAPL `PL1`/`PL2` power limits, `TCC Offset`, MSR undervolting (`UV_LOCK` detection), GPU Dynamic Boost (`cTGP`/`PPAB`), and AMD Ryzen SMU tuning. |
 | **Graphics Switcher (MUX & PRIME)** | Hardware-gated **Hybrid**, **Discrete (dGPU)**, **Advanced Optimus**, and **Integrated** switching backed by BIOS `/sys/devices/platform/hp-wmi/gpu_mux_supported_modes`, live display routing, passive `D3cold` state, and one-click Steam/app **PRIME Offload** launch copy. |
-| **RGB Studio** | 4-Zone OMEN, Single-Zone Victus, chassis Lightbar, Desktop RGB, and HID Per-Key RGB (Darfon `0d62:54bf` / `0d62:30bf` + Primax `0xFF13` McuSDK2) with daemon-hydrated preview, named per-key colour presets, physical lamp calibration, EN/DE/TR-Q/IT layout selector, and low-latency animations. |
+| **RGB Studio** | 4-Zone OMEN, Single-Zone Victus, chassis Lightbar, Desktop RGB, and HID Per-Key RGB (Darfon `0d62:54bf` / `0d62:30bf` + Primax `0xFF13` McuSDK2) with daemon-hydrated preview, named per-key colour presets, physical lamp calibration, automatic OS keyboard layout detection (`EN`/`DE`/`TR-Q`/`IT`/`ES`), and low-latency animations. |
 | **Quick Control HUD (`Shift+F2`, configurable)** | Native Libadwaita floating overlay with keyboard shortcuts (`1–3`, `Q/W/E`), cross-device evdev hotkey support, and a live telemetry bar synchronized with the system tray and main GUI. |
 | **Unified Settings Hub** | Clean **General \| Updates \| Diagnostics** segmented hub with one-click GitHub **Full System Dump**, OTA + `fwupd` (LVFS) update checks, conflict detection, and per-app profiles. |
 
@@ -131,7 +131,16 @@ sudo ./setup.sh uninstall   # Remove daemon, UI, and DKMS modules cleanly
 
 ---
 
-## What's New in v2.8.0
+## What's New in v2.8.1
+
+- **Compact Performance Header Power Sync:** Replaced the stacked two-row power-sync `PreferencesGroup` with compact **System PM** and **Battery Eco** toggle pills inline with the **Performance Modes** heading, keeping full tooltips and automatic `TLP` / `auto-cpufreq` conflict handling.
+- **System Monitor `Hardware | Network` Split & Network Console:** Added a segmented **Hardware \| Network** header switcher, a live **Network** throughput cell in the top summary strip, progressive disclosure + status badges + one-click `omen-cli game-run` copy with toast feedback across 3 standalone Network cards, and `net_tab_box`-mapped gating for `SysMon.WatchNetwork` ICMP pings.
+- **RGB Studio Automatic Keyboard Layout Detection:** Removed the manual layout dropdown; `KeyboardLayout::detect_system()` detects `EN`, `DE`, `TR-Q`, `IT`, or `ES` automatically from GNOME/GTK, KDE `kxkbrc`, COSMIC, Hyprland/Sway/labwc, `/etc/default/keyboard` / `vconsole.conf`, and pure X11 sessions.
+- **Hybrid dGPU `D3cold` Wakeup Protection & Dependency Updates (`#468`–`#473`):** `omen-gui` and `omen-overlay` default `GSK_RENDERER=gl` on hybrid-graphics setups, while `omen-space-daemon` guards against waking sleeping dGPUs (`runtime_status` / suspended DRM checks and passive PCI/hwmon GPU metadata), alongside `zbus 5.19.0`, `evdev 0.13.2`, and updated `PKGBUILD` / `flake.nix`.
+
+---
+
+## Previously in v2.8.0
 
 - **Linux Network Booster Suite (`#458`–`#464`, opt-in, contributed by [@EttoreCSenatore](https://github.com/EttoreCSenatore)):**
   - **Network Monitor & Graphs (`#459`):** Physical adapters, live throughput, on-demand ICMP gateway/internet (`1.1.1.1`) latency/jitter/loss (`SysMon.WatchNetwork`), 3-minute Cairo history charts, and `omen-cli system network`.
@@ -160,15 +169,6 @@ sudo ./setup.sh uninstall   # Remove daemon, UI, and DKMS modules cleanly
 - **Simplified Chinese (`简体中文 (ZH)`) Localization (`#436`) & 4-Language READMEs (`#438`):** Full `omen-gui` & `omen-overlay` translations contributed by [@Lusty1455](https://github.com/Lusty1455), alongside synchronized **English / Türkçe / Español / 简体中文** README documentation.
 - **Verified HyperX OMEN 16-ap1xxx (`8F21`, `#430`) & `8D40` Updates:** Adds `8F21` (`driver/hp-wmi.c` + `boards.json`) with `platform_profile`, Dynamic Boost (`gpu_tgp`/`gpu_ppab`), dual-fan WMI, MUX, and 4-zone RGB support, and updates `8D40` MUX/RGB/`F.14` BIOS metadata.
 - **`/sys/class/leds` Keyboard Backend (`#419`, `#431`), Battery Time Remaining, GUI Toasts (`#432`) & CLI RGB Fixes (`#433`):** Adds `led-class-multicolor` keyboard support with automatic `uleds` yield, smoothed `time_to_empty_min` / `time_to_full_min` battery estimates, `adw::ToastOverlay` + Pango fixes in `omen-gui`, and optional/preserved flags in `omen-cli rgb set-global` & `fetch`.
-
----
-
-## Previously in v2.6.2
-
-- **Performance Page Power Sync & Opt-In Battery Eco Switching (`#398`):** Moved AC/battery switching directly onto the **Performance** page as **Sync with Battery Status** (now opt-in / off by default so unplugging never unexpectedly throttles manual setups) alongside **Sync with System Power Management** (`SetSystemPowerSync`, `omen-cli power system-sync on|off`). When `TLP` or `auto-cpufreq` is active or enabled on the host, the system-sync switch automatically hides and displays which manager controls system power.
-- **Native Hardware `LampArray` Grid Effect Rendering & Column Fix (`#401`):** Software RGB effects now render natively onto the physical `LampArray` `(x, y)` row/column grid (`build_lamp_grid`, `compute_point_effect_rgb`) instead of quantizing through the fixed 104-slot `KEY_COORDS` map, eliminating the two dead columns on OMEN MAX 16 (`8D88`, 120 lamps in 6×20) and fixing the 104-slot `KEY_COORDS` `.5` rounding column holes (`[15, 17, 19]`).
-- **Primax McuSDK2 (`0461:4F03`) Effect Latch, Reactive Wakeup & Paint Sync (`#364`):** Fixed `plan_primax_packets` so every changed frame writes all 9 ordered R/G/B pages ending with the `0x07` chunk 2 firmware latch (fixing frozen `Starlight`/`Marquee`/`Ripple`/`Raindrop` and dark `Reactive`/`Breathing`/`Blinking` on `B == 0` colors while still sending zero packets on idle frames), changed `evdev` keypress wakeups to `Notify::notify_one()`, and synced RGB Studio's effect dropdown to **Per-Key Custom** when painting individual keys/zones so re-selecting **Wave** always works immediately.
-- **Verified Victus 15-fb2xxx (`8D07`) Support (`#399`, `#402`) & Firmware Custom Profile Fix (`#400`):** Added board `8D07` to `driver/hp-wmi.c` and `boards.json` (`verified_boards`, dual-fan WMI, single-zone RGB, best-effort GPU cTGP/PPAB handling on AMD iGPU builds), and incorporated [@Dmitriy-Romanov](https://github.com/Dmitriy-Romanov)'s PR `#400` mapping firmware `"custom"` profile readbacks to `"balanced"`.
 
 ---
 

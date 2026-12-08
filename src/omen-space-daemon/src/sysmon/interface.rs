@@ -219,8 +219,11 @@ fn build_unified_system_dump() -> String {
     let mut hwmon_rows = Vec::new();
     if let Ok(entries) = glob::glob("/sys/class/hwmon/hwmon*") {
         for entry in entries.filter_map(Result::ok) {
-            let name =
-                std::fs::read_to_string(entry.join("name")).unwrap_or_else(|_| "?".to_string());
+            let name_path = entry.join("name");
+            if crate::sysmon::stats::is_hwmon_device_suspended(&name_path) {
+                continue;
+            }
+            let name = std::fs::read_to_string(&name_path).unwrap_or_else(|_| "?".to_string());
             let name = name.trim();
             let fan1_p = entry.join("fan1_input");
             let fan2_p = entry.join("fan2_input");

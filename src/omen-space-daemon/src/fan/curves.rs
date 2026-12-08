@@ -168,6 +168,10 @@ pub fn is_ignored_sensor_device(name: &str, vendor: &str, class: &str) -> bool {
     let name_lower = name.trim().to_lowercase();
     if name_lower.contains("nvidia")
         || name_lower.contains("nouveau")
+        || name_lower.contains("amdgpu")
+        || name_lower.contains("radeon")
+        || name_lower.contains("i915")
+        || name_lower.contains("xe")
         || name_lower.contains("nvme")
         || name_lower.contains("mt79")
         || name_lower.contains("iwl")
@@ -177,8 +181,8 @@ pub fn is_ignored_sensor_device(name: &str, vendor: &str, class: &str) -> bool {
         return true;
     }
     let v = vendor.trim();
-    let c = class.trim();
-    v.eq_ignore_ascii_case("0x10de") && c.starts_with("0x03")
+    let c = class.trim().to_ascii_lowercase();
+    c.starts_with("0x03") || (v.eq_ignore_ascii_case("0x10de") && c.starts_with("0x03"))
 }
 
 pub fn is_cpu_package_sensor(hwmon_name: &str, file_name: &str) -> bool {
@@ -333,10 +337,19 @@ mod tests {
         assert!(is_ignored_sensor_device("wifi_core", "", ""));
         assert!(is_ignored_sensor_device("nvidia", "", ""));
         assert!(is_ignored_sensor_device("nouveau", "", ""));
+        assert!(is_ignored_sensor_device("amdgpu", "", ""));
+        assert!(is_ignored_sensor_device("radeon", "", ""));
+        assert!(is_ignored_sensor_device("i915", "", ""));
+        assert!(is_ignored_sensor_device("xe", "", ""));
         assert!(is_ignored_sensor_device(
             "temp_sensor",
             "0x10de",
             "0x030000"
+        ));
+        assert!(is_ignored_sensor_device(
+            "temp_sensor",
+            "0x1002",
+            "0x038000"
         ));
 
         assert!(!is_ignored_sensor_device("coretemp", "", ""));

@@ -673,7 +673,9 @@ impl FanService {
             }
             if current == 0 {
                 if let Some(path) = state.fallback_paths.get(&i) {
-                    current = sysfs_read(path, 0).await;
+                    if !crate::sysmon::stats::is_hwmon_device_suspended(path) {
+                        current = sysfs_read(path, 0).await;
+                    }
                 }
             }
 

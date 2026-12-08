@@ -3,9 +3,9 @@
 The [`driver/`](../driver) directory builds two Linux kernel modules via DKMS:
 
 - **`hp-wmi`**: Enhanced HP platform WMI driver exposing laptop thermal profiles, MUX capabilities/switching, battery charge mode (`0x2B`), chassis sensor, and GPU TGP/PPAB knobs.
-- **`hp-omen-extra`**: Companion driver exposing 4-zone/lightbar RGB sysfs controls and hardware interfaces where required.
+- **`hp-omen-extra`**: Companion driver exposing standard `/sys/class/leds` `led-class-multicolor` RGB controls (`hp::kbd_backlight`, `hp::kbd_zoned_backlight-*`, `hp::lightbar-0..3`) and hardware interfaces where required.
 
-## Sysfs Interfaces Exposed (`hp-wmi`)
+## Sysfs & LED Interfaces Exposed (`hp-wmi` / `hp-omen-extra`)
 
 | Sysfs Path | Access | Description |
 | :--- | :--- | :--- |

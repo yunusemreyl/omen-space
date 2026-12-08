@@ -80,6 +80,7 @@ fn ensure_tray_running() {
 
 fn main() {
     omen_types::repair_graphical_session_env();
+    omen_types::configure_dgpu_safe_renderer();
 
     let rt = daemon_client::get_runtime();
     let _guard = rt.enter();

@@ -814,6 +814,66 @@ pub fn repair_graphical_session_env() {
     }
 }
 
+/// Returns `true` when `pci_root` exposes a hybrid GPU topology (a discrete NVIDIA GPU
+/// alongside an Intel/AMD iGPU, or >=2 display controllers with both `boot_vga=1` and `boot_vga=0`).
+/// Uses only kernel-cached sysfs attributes (`class`, `vendor`, `boot_vga`).
+pub fn is_hybrid_gpu_topology_in(pci_root: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(pci_root) else {
+        return false;
+    };
+    let mut has_nvidia = false;
+    let mut has_igpu_vendor = false;
+    let mut gpu_count = 0usize;
+    let mut has_boot_vga_one = false;
+    let mut has_boot_vga_zero = false;
+
+    for entry in entries.flatten() {
+        let dev = entry.path();
+        let class = std::fs::read_to_string(dev.join("class"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !class.starts_with("0x03") {
+            continue;
+        }
+        gpu_count += 1;
+
+        let vendor = std::fs::read_to_string(dev.join("vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if vendor == "0x10de" {
+            has_nvidia = true;
+        } else if vendor == "0x8086" || vendor == "0x1002" {
+            has_igpu_vendor = true;
+        }
+
+        if let Ok(bv) = std::fs::read_to_string(dev.join("boot_vga")) {
+            match bv.trim() {
+                "1" => has_boot_vga_one = true,
+                "0" => has_boot_vga_zero = true,
+                _ => {}
+            }
+        }
+    }
+
+    (has_nvidia && has_igpu_vendor) || (gpu_count >= 2 && has_boot_vga_one && has_boot_vga_zero)
+}
+
+/// On hybrid laptops, GTK4's default Vulkan renderer probes `nvidia_icd.json` via
+/// `vkEnumeratePhysicalDevices`, waking the NVIDIA dGPU from D3cold and holding `/dev/nvidia0`.
+/// Default `GSK_RENDERER=gl` unless the user already set `GSK_RENDERER`.
+pub fn configure_dgpu_safe_renderer() {
+    if std::env::var_os("GSK_RENDERER").is_some() {
+        return;
+    }
+    if is_hybrid_gpu_topology_in(std::path::Path::new("/sys/bus/pci/devices")) {
+        unsafe {
+            std::env::set_var("GSK_RENDERER", "gl");
+        }
+    }
+}
+
 /// GitHub commit endpoints must supply a complete object ID, not an error payload.
 pub fn is_commit_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
@@ -1249,5 +1309,60 @@ mod format_minutes_tests {
         assert_eq!(format_minutes(120, "h", "min"), "2 h");
         assert_eq!(format_minutes(135, "sa", "dk"), "2 sa 15 dk");
         assert_eq!(format_minutes(0, "h", "min"), "0 min");
+    }
+}
+
+#[cfg(test)]
+mod hybrid_gpu_topology_tests {
+    use super::is_hybrid_gpu_topology_in;
+    use std::fs;
+
+    #[test]
+    fn detects_hybrid_vs_single_gpu_topologies() {
+        let dir = std::env::temp_dir().join(format!(
+            "omen-types-hybrid-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        // 1. Intel iGPU + NVIDIA dGPU -> true
+        let intel_nvidia = dir.join("intel_nvidia");
+        fs::create_dir_all(intel_nvidia.join("0000:00:02.0")).unwrap();
+        fs::write(intel_nvidia.join("0000:00:02.0/class"), "0x030000\n").unwrap();
+        fs::write(intel_nvidia.join("0000:00:02.0/vendor"), "0x8086\n").unwrap();
+        fs::create_dir_all(intel_nvidia.join("0000:01:00.0")).unwrap();
+        fs::write(intel_nvidia.join("0000:01:00.0/class"), "0x030000\n").unwrap();
+        fs::write(intel_nvidia.join("0000:01:00.0/vendor"), "0x10de\n").unwrap();
+        assert!(is_hybrid_gpu_topology_in(&intel_nvidia));
+
+        // 2. AMD iGPU + AMD dGPU (boot_vga=1 and boot_vga=0) -> true
+        let amd_dual = dir.join("amd_dual");
+        fs::create_dir_all(amd_dual.join("0000:07:00.0")).unwrap();
+        fs::write(amd_dual.join("0000:07:00.0/class"), "0x030000\n").unwrap();
+        fs::write(amd_dual.join("0000:07:00.0/vendor"), "0x1002\n").unwrap();
+        fs::write(amd_dual.join("0000:07:00.0/boot_vga"), "1\n").unwrap();
+        fs::create_dir_all(amd_dual.join("0000:03:00.0")).unwrap();
+        fs::write(amd_dual.join("0000:03:00.0/class"), "0x038000\n").unwrap();
+        fs::write(amd_dual.join("0000:03:00.0/vendor"), "0x1002\n").unwrap();
+        fs::write(amd_dual.join("0000:03:00.0/boot_vga"), "0\n").unwrap();
+        assert!(is_hybrid_gpu_topology_in(&amd_dual));
+
+        // 3. Discrete-only NVIDIA -> false
+        let dgpu_only = dir.join("dgpu_only");
+        fs::create_dir_all(dgpu_only.join("0000:01:00.0")).unwrap();
+        fs::write(dgpu_only.join("0000:01:00.0/class"), "0x030000\n").unwrap();
+        fs::write(dgpu_only.join("0000:01:00.0/vendor"), "0x10de\n").unwrap();
+        fs::write(dgpu_only.join("0000:01:00.0/boot_vga"), "1\n").unwrap();
+        assert!(!is_hybrid_gpu_topology_in(&dgpu_only));
+
+        // 4. Single iGPU -> false
+        let igpu_only = dir.join("igpu_only");
+        fs::create_dir_all(igpu_only.join("0000:00:02.0")).unwrap();
+        fs::write(igpu_only.join("0000:00:02.0/class"), "0x030000\n").unwrap();
+        fs::write(igpu_only.join("0000:00:02.0/vendor"), "0x8086\n").unwrap();
+        assert!(!is_hybrid_gpu_topology_in(&igpu_only));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
