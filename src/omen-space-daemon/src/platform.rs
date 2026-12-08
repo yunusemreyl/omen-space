@@ -1002,7 +1002,7 @@ impl PlatformService {
     /// ToggleOverlay — Requests the UI/overlay process to toggle visibility.
     async fn toggle_overlay(
         &self,
-        #[zbus(signal_context)] ctxt: zbus::SignalContext<'_>,
+        #[zbus(signal_emitter)] ctxt: zbus::object_server::SignalEmitter<'_>,
     ) -> String {
         let _ = Self::macro_key_pressed(&ctxt, "overlay").await;
         "OK".to_string()
@@ -1010,7 +1010,7 @@ impl PlatformService {
 
     #[zbus(signal)]
     pub async fn macro_key_pressed(
-        ctxt: &zbus::SignalContext<'_>,
+        ctxt: &zbus::object_server::SignalEmitter<'_>,
         key_name: &str,
     ) -> zbus::Result<()>;
 

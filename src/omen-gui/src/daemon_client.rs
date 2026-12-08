@@ -614,7 +614,7 @@ where
 
     if !TELEMETRY_STARTED.swap(true, Ordering::SeqCst) {
         get_runtime().spawn(async move {
-            use zbus::export::futures_util::StreamExt;
+            use futures::StreamExt;
             loop {
                 let timeout = Duration::from_secs(3);
                 if let Ok(Ok(conn)) = tokio::time::timeout(timeout, get_conn()).await {

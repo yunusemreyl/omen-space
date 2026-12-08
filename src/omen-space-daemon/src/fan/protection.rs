@@ -319,7 +319,7 @@ pub(super) async fn handle_ec_override_recovery(
 pub(super) async fn apply_thermal_protection_toggle(
     state: &mut FanState,
     enabled: bool,
-) -> Option<zbus::SignalContext<'static>> {
+) -> Option<zbus::object_server::SignalEmitter<'static>> {
     state.thermal_protection_enabled = enabled;
     if !enabled && state.thermal_protection_active {
         state.thermal_protection_active = false;

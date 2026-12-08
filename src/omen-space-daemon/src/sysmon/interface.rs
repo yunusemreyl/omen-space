@@ -86,7 +86,7 @@ impl SysMonInterface {
 
     #[zbus(signal)]
     pub async fn telemetry_updated(
-        ctxt: &zbus::SignalContext<'_>,
+        ctxt: &zbus::object_server::SignalEmitter<'_>,
         json_stats: &str,
     ) -> zbus::Result<()>;
 }
