@@ -437,8 +437,9 @@ pub fn build_telemetry_dock() -> gtk::Box {
         cpu_col
             .load_val
             .set_label(&format!("{}%", (stats.cpu_load * 100.0).round() as i32));
-        if let Some(mhz) = stats.cpu_freq_mhz {
-            cpu_col.freq_val.set_label(&format!("{:.0} MHz", mhz));
+        match stats.cpu_freq_mhz {
+            Some(mhz) => cpu_col.freq_val.set_label(&format!("{:.0} MHz", mhz)),
+            None => cpu_col.freq_val.set_label("── MHz"),
         }
         cpu_col
             .pwr_val
@@ -1562,8 +1563,9 @@ pub fn build_monitor_page() -> gtk::Box {
         cpu_panel
             .load_val
             .set_label(&format!("{}%", (stats.cpu_load * 100.0).round() as i32));
-        if let Some(mhz) = stats.cpu_freq_mhz {
-            cpu_panel.freq_val.set_label(&format!("{:.0} MHz", mhz));
+        match stats.cpu_freq_mhz {
+            Some(mhz) => cpu_panel.freq_val.set_label(&format!("{:.0} MHz", mhz)),
+            None => cpu_panel.freq_val.set_label("── MHz"),
         }
         cpu_panel
             .pwr_val
