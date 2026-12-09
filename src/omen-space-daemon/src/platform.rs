@@ -19,6 +19,7 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use zbus::interface;
@@ -45,6 +46,8 @@ pub(crate) struct PlatformConfig {
     f1_fix: bool,
     #[serde(default = "default_100")]
     battery_charge_limit: u32,
+    #[serde(default)]
+    battery_charge_stop_saved: Option<u32>,
     #[serde(default = "default_battery_start")]
     battery_charge_start: u32,
     #[serde(default)]
@@ -59,6 +62,7 @@ impl Default for PlatformConfig {
             prtsc_fix: false,
             f1_fix: false,
             battery_charge_limit: 100,
+            battery_charge_stop_saved: None,
             battery_charge_start: 75,
             battery_charge_bypass: false,
             battery_off_hold: true,
@@ -93,10 +97,15 @@ impl PlatformConfig {
 
     fn to_limiter_config(&self) -> crate::battery_limit::BatteryLimitConfig {
         let enabled = self.battery_charge_limit < 100;
+        let stop_pct = if enabled {
+            self.battery_charge_limit.clamp(50, 95)
+        } else {
+            self.battery_charge_stop_saved.unwrap_or(80).clamp(50, 95)
+        } as u8;
         crate::battery_limit::BatteryLimitConfig {
             enabled,
-            stop_pct: self.battery_charge_limit.clamp(50, 95) as u8,
-            start_pct: self.battery_charge_start.clamp(20, 90) as u8,
+            stop_pct,
+            start_pct: self.battery_charge_start.clamp(20, 94) as u8,
             off_hold: self.battery_off_hold,
             bypass: enabled && self.battery_charge_bypass,
         }
@@ -319,12 +328,15 @@ struct PlatformInner {
     gpu_temp_path: Option<String>,
     info_cache: serde_json::Value,
     last_temp_path_refresh: std::time::Instant,
-    limiter: crate::battery_limit::HysteresisLimiter,
 }
 
 #[derive(Clone)]
 pub struct PlatformService {
     inner: Arc<Mutex<PlatformInner>>,
+    limiter: Arc<std::sync::Mutex<crate::battery_limit::HysteresisLimiter>>,
+    limiter_state: Arc<std::sync::Mutex<crate::battery_limit::LimiterState>>,
+    battery_op_lock: Arc<Mutex<()>>,
+    battery_paused: Arc<AtomicBool>,
 }
 
 impl PlatformService {
@@ -405,8 +417,15 @@ impl PlatformService {
                 gpu_temp_path,
                 info_cache,
                 last_temp_path_refresh: std::time::Instant::now(),
-                limiter: crate::battery_limit::HysteresisLimiter::new(),
             })),
+            limiter: Arc::new(std::sync::Mutex::new(
+                crate::battery_limit::HysteresisLimiter::new(),
+            )),
+            limiter_state: Arc::new(std::sync::Mutex::new(
+                crate::battery_limit::LimiterState::Starting,
+            )),
+            battery_op_lock: Arc::new(Mutex::new(())),
+            battery_paused: Arc::new(AtomicBool::new(false)),
         };
 
         // Restore keyboard fixes
@@ -423,15 +442,23 @@ impl PlatformService {
         let inner_clone = svc.inner.clone();
         tokio::spawn(Self::monitor_loop(inner_clone));
 
-        // Background battery charge limiter loop (30s interval)
-        let inner_bat = svc.inner.clone();
-        tokio::spawn(Self::battery_limit_loop(inner_bat));
+        // Background battery charge limiter loop (5s sysfs check, 30s WMI drift check)
+        let svc_bat = svc.clone();
+        tokio::spawn(svc_bat.battery_limit_loop());
 
         Ok(svc)
     }
 
-    async fn apply_battery_limit_once(
-        inner: &Arc<Mutex<PlatformInner>>,
+    fn set_cached_limiter_state(&self, state: crate::battery_limit::LimiterState) {
+        if let Ok(mut s) = self.limiter_state.lock() {
+            *s = state;
+        }
+    }
+
+    async fn apply_battery_limit_locked(
+        &self,
+        _op_guard: &tokio::sync::MutexGuard<'_, ()>,
+        check_fw_drift: bool,
     ) -> crate::battery_limit::BackendKind {
         use crate::battery_limit::{
             apply_native_threshold, detect_backend, read_sysfs_battery_reading, BackendKind,
@@ -445,7 +472,7 @@ impl PlatformService {
         match backend {
             BackendKind::NativeThreshold => {
                 let mut cfg = {
-                    let g = inner.lock().await;
+                    let g = self.inner.lock().await;
                     g.config.to_limiter_config()
                 };
                 let reading = tokio::task::spawn_blocking(read_sysfs_battery_reading)
@@ -465,44 +492,47 @@ impl PlatformService {
                     .await
                     .unwrap_or(Err("join error".to_string()))
                     .is_ok();
-                let mut g = inner.lock().await;
                 if cleared_bypass {
+                    let mut g = self.inner.lock().await;
                     g.config.battery_charge_bypass = false;
                     g.config.save();
                 }
                 if ok {
-                    g.limiter.state = if !cfg.enabled {
+                    let next_state = if !cfg.enabled {
                         LimiterState::Disabled
                     } else if cfg.bypass {
                         LimiterState::Bypassed
                     } else {
                         LimiterState::Limiting
                     };
+                    if let Ok(mut lim) = self.limiter.lock() {
+                        lim.state = next_state;
+                    }
+                    self.set_cached_limiter_state(next_state);
                 }
             }
             BackendKind::HpWmiMode => {
-                let (mut cfg, mut limiter) = {
-                    let mut g = inner.lock().await;
-                    (g.config.to_limiter_config(), std::mem::take(&mut g.limiter))
+                let mut cfg = {
+                    let g = self.inner.lock().await;
+                    g.config.to_limiter_config()
                 };
-                let (cfg_out, limiter_out, cleared) = tokio::task::spawn_blocking(move || {
+                let limiter_arc = self.limiter.clone();
+                let (cleared, next_state) = tokio::task::spawn_blocking(move || {
                     let mut cleared = false;
+                    let mut lim = limiter_arc.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(reading) = read_sysfs_battery_reading() {
                         let mut writer = HpWmiSysfsBackend::system();
-                        cleared = limiter.tick(reading, &mut cfg, &mut writer);
+                        cleared =
+                            lim.tick_with_options(reading, &mut cfg, &mut writer, check_fw_drift);
                     }
-                    (cfg, limiter, cleared)
+                    (cleared, lim.state)
                 })
                 .await
-                .unwrap_or((
-                    cfg,
-                    crate::battery_limit::HysteresisLimiter::new(),
-                    false,
-                ));
-                let _ = cfg_out;
-                let mut g = inner.lock().await;
-                g.limiter = limiter_out;
+                .unwrap_or((false, LimiterState::Starting));
+
+                self.set_cached_limiter_state(next_state);
                 if cleared {
+                    let mut g = self.inner.lock().await;
                     g.config.battery_charge_bypass = false;
                     g.config.save();
                 }
@@ -513,39 +543,80 @@ impl PlatformService {
         backend
     }
 
-    async fn battery_limit_loop(inner: Arc<Mutex<PlatformInner>>) {
-        Self::apply_battery_limit_once(&inner).await;
+    async fn apply_battery_limit_once(
+        &self,
+        check_fw_drift: bool,
+    ) -> crate::battery_limit::BackendKind {
+        let op_guard = self.battery_op_lock.lock().await;
+        if self.battery_paused.load(Ordering::SeqCst) {
+            return crate::battery_limit::BackendKind::None;
+        }
+        self.apply_battery_limit_locked(&op_guard, check_fw_drift)
+            .await
+    }
+
+    async fn battery_limit_loop(self) {
+        self.apply_battery_limit_once(true).await;
+        let mut tick_count: u64 = 0;
         loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
-            Self::apply_battery_limit_once(&inner).await;
+            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+            tick_count = tick_count.wrapping_add(1);
+            let check_fw = tick_count.is_multiple_of(6);
+            self.apply_battery_limit_once(check_fw).await;
         }
     }
 
-    pub async fn shutdown_battery_limiter(&self) {
+    async fn apply_off_state_policy(&self) {
         use crate::battery_limit::{
             detect_backend, read_sysfs_battery_reading, BackendKind, HpWmiSysfsBackend,
         };
+        let _op_guard = self.battery_op_lock.lock().await;
+        self.battery_paused.store(true, Ordering::SeqCst);
+
         let backend = tokio::task::spawn_blocking(detect_backend)
             .await
             .unwrap_or(BackendKind::None);
         if backend != BackendKind::HpWmiMode {
             return;
         }
-        let (cfg, mut limiter) = {
-            let mut g = self.inner.lock().await;
-            (g.config.to_limiter_config(), std::mem::take(&mut g.limiter))
+        let cfg = {
+            let g = self.inner.lock().await;
+            g.config.to_limiter_config()
         };
+        let limiter_arc = self.limiter.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let reading = read_sysfs_battery_reading();
             let mut writer = HpWmiSysfsBackend::system();
-            limiter.hold_supported = crate::battery_limit::hold_supported();
-            let applied = limiter.on_shutdown(reading, &cfg, &mut writer);
-            if limiter.hold_rejected {
+            let mut lim = limiter_arc.lock().unwrap_or_else(|e| e.into_inner());
+            lim.hold_supported = crate::battery_limit::hold_supported();
+            let applied = lim.on_shutdown(reading, &cfg, &mut writer);
+            if lim.hold_rejected {
                 crate::battery_limit::mark_hold_unsupported();
             }
             applied
         })
         .await;
+    }
+
+    pub async fn prepare_for_sleep(&self) {
+        self.apply_off_state_policy().await;
+    }
+
+    pub async fn resume_from_sleep(&self) {
+        {
+            let _op_guard = self.battery_op_lock.lock().await;
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.on_resume();
+            }
+            self.battery_paused.store(false, Ordering::SeqCst);
+        }
+        // Give EC/ACPI a brief moment after wake before reconciling WMI 0x2B.
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        self.apply_battery_limit_once(true).await;
+    }
+
+    pub async fn shutdown_battery_limiter(&self) {
+        self.apply_off_state_policy().await;
     }
 
     async fn monitor_loop(inner: Arc<Mutex<PlatformInner>>) {
@@ -727,23 +798,31 @@ impl PlatformService {
     /// SetBatteryCare(limit) — clamps to [50,100], applies via native sysfs or HP WMI 0x2B limiter.
     async fn set_battery_care(&self, limit: u32) -> String {
         let enabled = limit < 100;
-        let stop = limit.clamp(50, 100);
+        let stop = if enabled { limit.clamp(50, 95) } else { 100 };
+        let op_guard = self.battery_op_lock.lock().await;
         {
             let mut g = self.inner.lock().await;
-            g.config.battery_charge_limit = stop;
             if enabled {
+                g.config.battery_charge_limit = stop;
+                g.config.battery_charge_stop_saved = Some(stop);
                 if g.config.battery_charge_start >= stop {
                     g.config.battery_charge_start = stop.saturating_sub(5).max(20);
                 }
-                g.config.battery_charge_bypass = false;
             } else {
-                g.config.battery_charge_bypass = false;
+                if g.config.battery_charge_limit < 100 {
+                    g.config.battery_charge_stop_saved =
+                        Some(g.config.battery_charge_limit.clamp(50, 95));
+                }
+                g.config.battery_charge_limit = 100;
             }
-            g.limiter.reset_for_reconfigure();
+            g.config.battery_charge_bypass = false;
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.reset_for_reconfigure();
+            }
             g.config.save();
         }
 
-        let backend = Self::apply_battery_limit_once(&self.inner).await;
+        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
         if backend != crate::battery_limit::BackendKind::None {
             info!(
                 "Battery care updated: enabled={}, stop={}% (backend={})",
@@ -767,26 +846,42 @@ impl PlatformService {
         off_hold: bool,
     ) -> String {
         let stop_clamped = if enabled { stop.clamp(50, 95) } else { 100 };
-        let max_start = stop_clamped.saturating_sub(1).max(20);
-        let start_clamped = start.clamp(20, max_start);
-        {
+        let op_guard = self.battery_op_lock.lock().await;
+        let (saved_stop, saved_start) = {
             let mut g = self.inner.lock().await;
-            g.config.battery_charge_limit = stop_clamped;
-            g.config.battery_charge_start = start_clamped;
-            g.config.battery_off_hold = off_hold;
-            if !enabled {
+            if enabled {
+                let max_start = stop_clamped.saturating_sub(1).max(20);
+                let start_clamped = start.clamp(20, max_start);
+                g.config.battery_charge_limit = stop_clamped;
+                g.config.battery_charge_stop_saved = Some(stop_clamped);
+                g.config.battery_charge_start = start_clamped;
+            } else {
+                if stop < 100 {
+                    g.config.battery_charge_stop_saved = Some(stop.clamp(50, 95));
+                } else if g.config.battery_charge_limit < 100 {
+                    g.config.battery_charge_stop_saved =
+                        Some(g.config.battery_charge_limit.clamp(50, 95));
+                }
+                g.config.battery_charge_limit = 100;
                 g.config.battery_charge_bypass = false;
             }
-            g.limiter.reset_for_reconfigure();
+            g.config.battery_off_hold = off_hold;
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.reset_for_reconfigure();
+            }
             g.config.save();
-        }
-        let backend = Self::apply_battery_limit_once(&self.inner).await;
+            (
+                g.config.battery_charge_stop_saved.unwrap_or(80),
+                g.config.battery_charge_start,
+            )
+        };
+        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
         if backend != crate::battery_limit::BackendKind::None {
             info!(
                 "SetBatteryLimitConfig: enabled={}, stop={}%, start={}%, off_hold={} (backend={})",
                 enabled,
-                stop_clamped,
-                start_clamped,
+                if enabled { stop_clamped } else { saved_stop },
+                saved_start,
                 off_hold,
                 backend.as_str()
             );
@@ -798,13 +893,16 @@ impl PlatformService {
 
     /// SetBatteryBypass(enabled) — temporary one-shot full charge bypass (resets at 100%).
     async fn set_battery_bypass(&self, enabled: bool) -> String {
+        let op_guard = self.battery_op_lock.lock().await;
         {
             let mut g = self.inner.lock().await;
             g.config.battery_charge_bypass = enabled && g.config.battery_charge_limit < 100;
-            g.limiter.reset_for_reconfigure();
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.reset_for_reconfigure();
+            }
             g.config.save();
         }
-        let backend = Self::apply_battery_limit_once(&self.inner).await;
+        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
         if backend != crate::battery_limit::BackendKind::None {
             "OK".to_string()
         } else {
@@ -817,13 +915,15 @@ impl PlatformService {
         use crate::battery_limit::{
             detect_backend, BackendKind, ChargeModeWriter, HpWmiSysfsBackend,
         };
-        let (cfg, state_str) = {
+        let cfg = {
             let g = self.inner.lock().await;
-            (
-                g.config.to_limiter_config(),
-                g.limiter.state.as_str().to_string(),
-            )
+            g.config.to_limiter_config()
         };
+        let state_str = self
+            .limiter_state
+            .lock()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_else(|_| "starting".to_string());
         let (backend, fw_mode) = tokio::task::spawn_blocking(|| {
             let b = detect_backend();
             let fw = if b == BackendKind::HpWmiMode {
@@ -1156,5 +1256,40 @@ mod tests {
         assert_eq!(read_gpu_temp_safe(&t1.to_string_lossy()), 59.0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_platform_config_preserves_stop_and_start_when_disabled() {
+        let mut cfg = PlatformConfig {
+            battery_charge_limit: 80,
+            battery_charge_stop_saved: Some(80),
+            battery_charge_start: 60,
+            ..Default::default()
+        };
+        let lim_on = cfg.to_limiter_config();
+        assert!(lim_on.enabled);
+        assert_eq!(lim_on.stop_pct, 80);
+        assert_eq!(lim_on.start_pct, 60);
+
+        // Simulate disabling Battery Care: limit becomes 100, saved stop remains 80.
+        cfg.battery_charge_limit = 100;
+        let lim_off = cfg.to_limiter_config();
+        assert!(!lim_off.enabled);
+        assert_eq!(lim_off.stop_pct, 80);
+        assert_eq!(lim_off.start_pct, 60);
+    }
+
+    #[test]
+    fn test_platform_config_allows_start_94_when_stop_95() {
+        let cfg = PlatformConfig {
+            battery_charge_limit: 95,
+            battery_charge_stop_saved: Some(95),
+            battery_charge_start: 94,
+            ..Default::default()
+        };
+        let lim = cfg.to_limiter_config();
+        assert!(lim.enabled);
+        assert_eq!(lim.stop_pct, 95);
+        assert_eq!(lim.start_pct, 94);
     }
 }

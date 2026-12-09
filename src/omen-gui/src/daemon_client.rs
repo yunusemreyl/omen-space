@@ -962,27 +962,56 @@ pub fn light_key_index_sync(index: u32, hex_color: String) {
     });
 }
 
-pub fn set_battery_limit_config_sync(enabled: bool, stop: u32, start: u32, off_hold: bool) {
-    spawn_dbus(move |conn| async move {
-        if let Ok(proxy) = PlatformProxy::new(&conn).await {
-            if let Err(e) = proxy
-                .set_battery_limit_config(enabled, stop, start, off_hold)
-                .await
-            {
-                notify_dbus_error(crate::i18n::t("dbus_err_ctx_bat_limit"), &e).await;
-            }
-        }
+pub async fn set_battery_limit_config_async(
+    enabled: bool,
+    stop: u32,
+    start: u32,
+    off_hold: bool,
+) -> Result<String, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    get_runtime().spawn(async move {
+        let res = match get_conn().await {
+            Ok(conn) => match PlatformProxy::new(&conn).await {
+                Ok(proxy) => match proxy
+                    .set_battery_limit_config(enabled, stop, start, off_hold)
+                    .await
+                {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        notify_dbus_error(crate::i18n::t("dbus_err_ctx_bat_limit"), &e).await;
+                        Err(format!("{}", e))
+                    }
+                },
+                Err(e) => Err(format!("{}", e)),
+            },
+            Err(e) => Err(format!("{}", e)),
+        };
+        let _ = tx.send(res);
     });
+    rx.await
+        .unwrap_or_else(|_| Err(crate::i18n::t("dbus_err_daemon_aborted").to_string()))
 }
 
-pub fn set_battery_bypass_sync(enabled: bool) {
-    spawn_dbus(move |conn| async move {
-        if let Ok(proxy) = PlatformProxy::new(&conn).await {
-            if let Err(e) = proxy.set_battery_bypass(enabled).await {
-                notify_dbus_error(crate::i18n::t("dbus_err_ctx_bat_bypass"), &e).await;
-            }
-        }
+pub async fn set_battery_bypass_async(enabled: bool) -> Result<String, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    get_runtime().spawn(async move {
+        let res = match get_conn().await {
+            Ok(conn) => match PlatformProxy::new(&conn).await {
+                Ok(proxy) => match proxy.set_battery_bypass(enabled).await {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        notify_dbus_error(crate::i18n::t("dbus_err_ctx_bat_bypass"), &e).await;
+                        Err(format!("{}", e))
+                    }
+                },
+                Err(e) => Err(format!("{}", e)),
+            },
+            Err(e) => Err(format!("{}", e)),
+        };
+        let _ = tx.send(res);
     });
+    rx.await
+        .unwrap_or_else(|_| Err(crate::i18n::t("dbus_err_daemon_aborted").to_string()))
 }
 
 pub async fn get_battery_limit_state_async() -> Result<String, String> {
