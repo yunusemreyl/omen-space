@@ -176,6 +176,7 @@ struct DockProcCol {
     temp_label: gtk::Label,
     load_bar: gtk::ProgressBar,
     load_val: gtk::Label,
+    freq_val: gtk::Label,
     pwr_val: gtk::Label,
     fan_val: gtk::Label,
 }
@@ -249,10 +250,12 @@ fn build_dock_proc_column(icon_path: &str, title: &str, bar_class: &str) -> Dock
     };
 
     let (b_load, load_val) = make_stat(i18n::t("mon_label_load"), "0%");
+    let (b_freq, freq_val) = make_stat(i18n::t("mon_label_freq"), "── MHz");
     let (b_pwr, pwr_val) = make_stat(i18n::t("mon_label_power"), "── W");
     let (b_fan, fan_val) = make_stat(i18n::t("mon_label_fan"), "── RPM");
 
     stats_row.append(&b_load);
+    stats_row.append(&b_freq);
     stats_row.append(&b_pwr);
     stats_row.append(&b_fan);
     col.append(&stats_row);
@@ -262,6 +265,7 @@ fn build_dock_proc_column(icon_path: &str, title: &str, bar_class: &str) -> Dock
         temp_label,
         load_bar,
         load_val,
+        freq_val,
         pwr_val,
         fan_val,
     }
@@ -433,6 +437,9 @@ pub fn build_telemetry_dock() -> gtk::Box {
         cpu_col
             .load_val
             .set_label(&format!("{}%", (stats.cpu_load * 100.0).round() as i32));
+        if let Some(mhz) = stats.cpu_freq_mhz {
+            cpu_col.freq_val.set_label(&format!("{:.0} MHz", mhz));
+        }
         cpu_col
             .pwr_val
             .set_label(&format!("{:.1} W", stats.cpu_pwr));
@@ -533,6 +540,7 @@ struct ProcPanelUI {
     status_badge: gtk::Label,
     drawing_area: gtk::DrawingArea,
     load_val: gtk::Label,
+    freq_val: gtk::Label,
     load_bar: gtk::ProgressBar,
     pwr_val: gtk::Label,
     fan_val: gtk::Label,
@@ -649,6 +657,26 @@ fn build_proc_panel(
     load_col.append(&load_top);
     load_col.append(&load_bar);
 
+    // Frequency column (between Load and Power)
+    let freq_col = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .build();
+    freq_col.append(
+        &gtk::Label::builder()
+            .label(i18n::t("mon_label_freq"))
+            .css_classes(["os-mon-key"])
+            .halign(gtk::Align::Start)
+            .build(),
+    );
+    let freq_val = gtk::Label::builder()
+        .label("-- MHz")
+        .css_classes(["os-mon-stat"])
+        .halign(gtk::Align::Start)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    freq_col.append(&freq_val);
+
     // Power column
     let pwr_col = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -689,6 +717,7 @@ fn build_proc_panel(
     fan_col.append(&fan_val);
 
     metrics.append(&load_col);
+    metrics.append(&freq_col);
     metrics.append(&pwr_col);
     metrics.append(&fan_col);
     panel.append(&metrics);
@@ -699,6 +728,7 @@ fn build_proc_panel(
         status_badge,
         drawing_area,
         load_val,
+        freq_val,
         load_bar,
         pwr_val,
         fan_val,
@@ -1532,6 +1562,9 @@ pub fn build_monitor_page() -> gtk::Box {
         cpu_panel
             .load_val
             .set_label(&format!("{}%", (stats.cpu_load * 100.0).round() as i32));
+        if let Some(mhz) = stats.cpu_freq_mhz {
+            cpu_panel.freq_val.set_label(&format!("{:.0} MHz", mhz));
+        }
         cpu_panel
             .pwr_val
             .set_label(&format!("{:.1} W", stats.cpu_pwr));

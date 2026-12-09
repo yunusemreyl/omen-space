@@ -34,6 +34,11 @@ pub struct SystemStats {
     pub cpu_temp: i32,
     pub cpu_load: f64,
     pub cpu_pwr: f64,
+    /// Average current CPU core frequency in MHz, `None` when the kernel
+    /// exposes no cpufreq data. Added after the fields above so older
+    /// clients keep working through `#[serde(default)]`.
+    #[serde(default)]
+    pub cpu_freq_mhz: Option<f64>,
     pub fan_rpm: i32,
     pub fan1_rpm: i32,
     pub fan2_rpm: i32,
