@@ -124,6 +124,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("net_lag_active", "Activo en {dev}"),
     ("net_lag_off", "Desactivado"),
     ("net_lag_error", "No se pudo aplicar"),
+    ("net_lag_waiting", "Esperando la red"),
     ("net_lag_no_tools", "No disponible: instala iproute2 (herramientas tc e ip)"),
     ("net_game_title", "Priorizar juegos"),
     ("net_game_desc", "Envía el tráfico de los juegos antes que las descargas y el resto del tráfico. Los juegos de Steam y los que usan GameMode (gamemoderun o la opción GameMode de Lutris / Heroic) se detectan automáticamente; inicia cualquier otro juego con el comando de abajo."),

@@ -320,6 +320,8 @@ pub struct ShapingStatus {
     pub active: bool,
     pub device: Option<String>,
     pub error: Option<String>,
+    /// Enabled, but no default route yet (booting / offline). Not an error.
+    pub waiting_for_network: bool,
     pub tools_available: bool,
     pub game_priority: bool,
     /// Users with prioritised games running right now.
@@ -340,6 +342,8 @@ pub struct Shaper {
     config: ShapingConfig,
     applied: Option<AppliedState>,
     error: Option<String>,
+    /// Enabled but offline: no default route to shape yet.
+    waiting: bool,
     persist: bool,
     /// Games slices the current nftables table matches (step 3).
     game_slices: Vec<crate::netprio::GameSlice>,
@@ -368,6 +372,7 @@ impl Shaper {
             config,
             applied: None,
             error: None,
+            waiting: false,
             persist,
             game_slices: Vec::new(),
             game_error: None,
@@ -659,6 +664,7 @@ impl Shaper {
 
     /// Bring the system in line with the config for the default-route device.
     pub fn reconcile(&mut self, device: Option<String>) {
+        self.waiting = false;
         if !self.config.enabled {
             if self.applied.is_some() {
                 self.remove(None);
@@ -667,7 +673,10 @@ impl Shaper {
             return;
         }
         let Some(dev) = device else {
-            self.error = Some("no default route (offline?)".to_string());
+            // Offline (or still booting): nothing to shape. Not an error; the
+            // monitor applies shaping as soon as a default route appears.
+            self.error = None;
+            self.waiting = true;
             if self.applied.is_some() {
                 self.remove(None);
             }
@@ -766,6 +775,7 @@ impl Shaper {
             active: self.applied.is_some(),
             device: self.applied.as_ref().map(|a| a.device.clone()),
             error: self.error.clone(),
+            waiting_for_network: self.waiting,
             tools_available: self.tools_available(),
             game_priority: self.config.game_priority,
             games_running: crate::netprio::count_game_scopes(&self.cgroup_root, &self.game_slices),
@@ -836,8 +846,10 @@ impl NetworkService {
                 {
                     tokio::task::block_in_place(|| g.reconcile_games());
                 }
-                if !tick.is_multiple_of(RECHECK_SECS) || (!g.config.enabled && g.applied.is_none())
-                {
+                // While waiting for a network, look every tick (a cheap read of
+                // /proc/net/route) so shaping starts right after it comes up.
+                let due = tick.is_multiple_of(RECHECK_SECS) || g.waiting;
+                if !due || (!g.config.enabled && g.applied.is_none()) {
                     continue;
                 }
                 let dev = default_device();
@@ -1150,13 +1162,27 @@ mod tests {
     }
 
     #[test]
-    fn offline_removes_and_reports() {
+    fn offline_removes_and_waits() {
         let (mut s, _) = shaper("fq_codel", on(0, 20), None);
         s.reconcile(Some("eno1".into()));
         s.reconcile(None);
         let st = s.status();
         assert!(!st.active);
-        assert!(st.error.unwrap().contains("no default route"));
+        assert!(st.waiting_for_network);
+        // Being offline is not an error.
+        assert_eq!(st.error, None);
+        // Back online: applied again, and no longer waiting.
+        s.reconcile(Some("eno1".into()));
+        let st = s.status();
+        assert!(st.active);
+        assert!(!st.waiting_for_network);
+    }
+
+    #[test]
+    fn disabled_is_never_waiting() {
+        let (mut s, _) = shaper("fq_codel", ShapingConfig::default(), None);
+        s.reconcile(None);
+        assert!(!s.status().waiting_for_network);
     }
 
     #[test]

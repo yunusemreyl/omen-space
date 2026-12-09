@@ -125,6 +125,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("net_lag_active", "{dev} üzerinde etkin"),
     ("net_lag_off", "Kapalı"),
     ("net_lag_error", "Uygulanamadı"),
+    ("net_lag_waiting", "Ağ bekleniyor"),
     ("net_lag_no_tools", "Kullanılamıyor: iproute2 kurun (tc ve ip araçları)"),
     ("net_game_title", "Oyunlara öncelik ver"),
     ("net_game_desc", "Oyun trafiğini indirmelerin ve diğer trafiğin önüne alır. Steam oyunları ve GameMode kullanan oyunlar (gamemoderun veya Lutris / Heroic'teki GameMode seçeneği) otomatik algılanır; diğer oyunları aşağıdaki komutla başlatın."),

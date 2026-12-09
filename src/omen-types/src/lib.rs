@@ -394,6 +394,9 @@ pub struct ShapingStatus {
     pub active: bool,
     pub device: Option<String>,
     pub error: Option<String>,
+    /// On, but there is no default route yet (booting, offline, between
+    /// networks). Not an error: shaping is applied as soon as one appears.
+    pub waiting_for_network: bool,
     pub tools_available: bool,
     /// Game traffic priority (#458 step 3).
     pub game_priority: bool,

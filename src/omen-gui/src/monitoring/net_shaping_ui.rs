@@ -274,14 +274,18 @@ pub(super) fn build() -> gtk::Box {
             lag_cfg_box.clone(),
             g_launch.clone(),
         );
-        move |res: Result<omen_types::ShapingStatus, String>| {
+        // `full` also loads the bandwidth fields. The periodic refresh passes
+        // false so it never overwrites a value the user is still editing.
+        move |res: Result<omen_types::ShapingStatus, String>, full: bool| {
             loading.set(true);
             match res {
                 Ok(st) => {
                     switch.set_active(st.enabled);
                     lag_cfg_box.set_visible(st.enabled);
-                    down.set_value(st.download_mbit as f64);
-                    up.set_value(st.upload_mbit as f64);
+                    if full {
+                        down.set_value(st.download_mbit as f64);
+                        up.set_value(st.upload_mbit as f64);
+                    }
                     let st_cls = if !st.tools_available || st.error.is_some() {
                         "badge-warn"
                     } else if st.active {
@@ -332,7 +336,30 @@ pub(super) fn build() -> gtk::Box {
                 res.as_ref().map(|s| s.enabled),
                 t.elapsed()
             ));
-            show(res);
+            show(res, true);
+        });
+    }
+
+    // Keep the badges current while the section is visible: the daemon applies
+    // shaping on its own once the network comes up, game counts change, and
+    // the CLI can change settings, so a status read only at startup goes stale.
+    {
+        let (section_w, show) = (section.downgrade(), show.clone());
+        glib::timeout_add_seconds_local(3, move || {
+            match section_w.upgrade() {
+                Some(s) if s.is_mapped() => {
+                    let show = show.clone();
+                    glib::spawn_future_local(async move {
+                        show(
+                            on_runtime(crate::daemon_client::get_shaping_async()).await,
+                            false,
+                        );
+                    });
+                }
+                Some(_) => {}
+                None => return glib::ControlFlow::Break,
+            }
+            glib::ControlFlow::Continue
         });
     }
 
@@ -353,7 +380,7 @@ pub(super) fn build() -> gtk::Box {
                     res.as_ref().map(|s| s.active),
                     t.elapsed()
                 ));
-                show(res);
+                show(res, true);
             });
         }
     };
@@ -385,7 +412,10 @@ pub(super) fn build() -> gtk::Box {
             debug_log(&format!("dual force -> {}", en));
             let show = show.clone();
             glib::spawn_future_local(async move {
-                show(on_runtime(crate::daemon_client::set_dual_force_async(en)).await);
+                show(
+                    on_runtime(crate::daemon_client::set_dual_force_async(en)).await,
+                    true,
+                );
             });
         });
     }
@@ -400,7 +430,10 @@ pub(super) fn build() -> gtk::Box {
             debug_log(&format!("game priority -> {}", en));
             let show = show.clone();
             glib::spawn_future_local(async move {
-                show(on_runtime(crate::daemon_client::set_game_priority_async(en)).await);
+                show(
+                    on_runtime(crate::daemon_client::set_game_priority_async(en)).await,
+                    true,
+                );
             });
         });
     }
@@ -414,6 +447,9 @@ fn status_text(st: &omen_types::ShapingStatus) -> String {
     }
     if let Some(ref e) = st.error {
         return format!("{}: {}", i18n::t("net_lag_error"), e);
+    }
+    if st.enabled && st.waiting_for_network {
+        return i18n::t("net_lag_waiting").to_string();
     }
     match (st.active, st.device.as_deref()) {
         (true, Some(dev)) => i18n::t("net_lag_active").replace("{dev}", dev),

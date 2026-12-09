@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Network Booster status no longer stuck on "no default route" (`omen-gui`, `omen-space-daemon`, `omen-cli`):** The Network page read the lag-reduction / game-priority / Dual Force status only once when it opened, so an error from the first seconds after boot (before NetworkManager brings up a route) stayed on screen after the daemon had already applied CAKE. The page now refreshes its badges every 3 s while visible (without touching the bandwidth fields being edited). Having no default route is no longer reported as an error: the daemon reports a new `waiting_for_network` status (GUI badge **Waiting for network**, CLI `waiting for a network connection`) and re-checks every 2 s instead of 16 s, so shaping starts right after the network comes up.
+
 ## [2.8.1] - 2026-12-08
 
 ### Changed
