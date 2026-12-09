@@ -228,6 +228,29 @@ static NVML_INSTANCE: OnceLock<Mutex<Option<nvml_wrapper::Nvml>>> = OnceLock::ne
 static CACHED_GPU_METRICS: Mutex<Option<(GpuMetrics, std::time::Instant)>> = Mutex::new(None);
 static FETCHING_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Keeps `libnvidia-ml.so.1` mapped in process memory after the first successful
+/// `Nvml::init()`. NVIDIA's NVML shared library allocates an internal `eventfd`
+/// during initialization that is not closed on `nvmlShutdown()` or `dlclose()`,
+/// so repeated `Nvml::init()` / `Drop` cycles leak one `eventfd` per cycle until
+/// `RLIMIT_NOFILE` (`EMFILE`) is exhausted. Holding an extra `dlopen` reference
+/// avoids unloading the library while still letting `nvmlShutdown()` release all
+/// `/dev/nvidia*` handles for D3cold.
+fn pin_nvml_library() {
+    #[cfg(target_os = "linux")]
+    {
+        static NVML_PIN: OnceLock<usize> = OnceLock::new();
+        NVML_PIN.get_or_init(|| unsafe {
+            libc::dlopen(c"libnvidia-ml.so.1".as_ptr(), libc::RTLD_LAZY) as usize
+        });
+    }
+}
+
+fn init_nvml() -> Option<nvml_wrapper::Nvml> {
+    let nvml = nvml_wrapper::Nvml::init().ok()?;
+    pin_nvml_library();
+    Some(nvml)
+}
+
 pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
     // 1. Check if cached metrics are still fresh (< 1500ms) to avoid querying NVML every second
     {
@@ -324,7 +347,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
         // Use try_lock() to avoid piling up threads if one is blocked in D3cold/D0 transition
         if let Ok(mut nvml_guard) = nvml_lock.try_lock() {
             if nvml_guard.is_none() {
-                *nvml_guard = nvml_wrapper::Nvml::init().ok();
+                *nvml_guard = init_nvml();
             }
             let mut idle = false;
             if let Some(nvml) = nvml_guard.as_mut() {
@@ -520,5 +543,50 @@ mod tests {
 
         tracker.clear();
         assert!(!tracker.should_skip_probe(&[100], t0));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn count_open_fds_matching(needle: &str) -> usize {
+        let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| {
+                fs::read_link(entry.path())
+                    .ok()
+                    .and_then(|t| t.to_str().map(|s| s.contains(needle)))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_nvml_init_drop_does_not_leak_eventfd() {
+        // Skip gracefully on systems/CI without an NVIDIA driver or libnvidia-ml.so.1.
+        let Some(first) = init_nvml() else {
+            return;
+        };
+        drop(first);
+
+        let eventfd_baseline = count_open_fds_matching("eventfd");
+        let nvidia_baseline = count_open_fds_matching("/dev/nvidia");
+        for _ in 0..30 {
+            let nvml = init_nvml().expect("NVML re-init should succeed");
+            drop(nvml);
+        }
+        let eventfd_after = count_open_fds_matching("eventfd");
+        let nvidia_after = count_open_fds_matching("/dev/nvidia");
+        assert_eq!(
+            nvidia_after, nvidia_baseline,
+            "dropping Nvml should still release /dev/nvidia* handles"
+        );
+        // Allow up to 4 transient eventfds in case parallel Tokio tests run concurrently;
+        // without the pin, 30 cycles leak ~30 eventfds deterministically.
+        assert!(
+            eventfd_after <= eventfd_baseline + 4,
+            "repeated NVML init/drop leaked eventfds: baseline={eventfd_baseline}, after={eventfd_after}"
+        );
     }
 }
