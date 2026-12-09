@@ -128,12 +128,12 @@ pub fn fetch_system_stats() -> SystemStats {
         }
     }
 
-    // ── 3. Drive usage: per internal drive, from sysfs + mountinfo + statvfs ──
-    // The scalar `disk_*` fields keep describing the first drive for clients that predate
-    // the per-drive list.
+    // ── 3. Drive usage: per drive (internal + external), from sysfs + udev + mountinfo + statvfs ──
+    // The scalar `disk_*` fields keep describing the first internal (OS) drive for clients that
+    // predate the per-drive list.
     {
-        let drives = crate::sysmon::drives::current_drives();
-        stats.drives = crate::sysmon::drives::current_usage(&drives);
+        let (_drives, usage) = crate::sysmon::drives::current_drives_and_usage();
+        stats.drives = usage;
         let (used_gb, total_gb, frac) = crate::sysmon::drives::legacy_disk_fields(&stats.drives);
         stats.disk_used_gb = used_gb;
         stats.disk_total_gb = total_gb;

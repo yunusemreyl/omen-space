@@ -58,7 +58,7 @@ pub struct SystemStats {
     pub chassis_temp: i32,
     #[serde(default)]
     pub board_verified: bool,
-    /// Live usage of every internal drive (see `HardwareSpecs::drives` for the static
+    /// Live usage of every detected drive (see `HardwareSpecs::drives` for the static
     /// part). Added after the aggregate `disk_*` fields above, which stay populated for
     /// clients that predate it. `#[serde(default)]` lets a newer client read an older
     /// daemon's JSON, which simply has no such list.
@@ -191,7 +191,7 @@ pub fn format_minutes(minutes: u32, hour_unit: &str, min_unit: &str) -> String {
     }
 }
 
-/// What kind of internal storage device a drive is. Unknown values sent by a newer daemon
+/// What kind of storage device a drive is. Unknown values sent by a newer daemon
 /// deserialize to `Other` instead of failing the whole payload.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -200,6 +200,8 @@ pub enum DriveKind {
     Ssd,
     Hdd,
     Emmc,
+    Usb,
+    Sd,
     #[default]
     #[serde(other)]
     Other,
@@ -213,12 +215,15 @@ impl DriveKind {
             DriveKind::Ssd => "SSD",
             DriveKind::Hdd => "HDD",
             DriveKind::Emmc => "eMMC",
+            DriveKind::Usb => "USB",
+            DriveKind::Sd => "SD",
             DriveKind::Other => "DRIVE",
         }
     }
 }
 
-/// Static description of one internal storage device (NVMe / SATA SSD / HDD / eMMC).
+/// Static description of one storage device (internal NVMe / SATA SSD / HDD / eMMC, or external
+/// USB / SD / Thunderbolt NVMe).
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DriveInfo {
@@ -230,9 +235,15 @@ pub struct DriveInfo {
     pub kind: DriveKind,
     /// Raw capacity in bytes (`/sys/block/<name>/size` x 512).
     pub size_bytes: u64,
+    /// True for USB, SD card, Thunderbolt/USB4, FireWire, or other removable/external drives.
+    #[serde(default)]
+    pub external: bool,
+    /// True for the drive hosting the running OS root filesystem (`/`).
+    #[serde(default)]
+    pub is_os: bool,
 }
 
-/// Live usage of one internal drive, summed over its mounted filesystems (same numbers as `df`:
+/// Live usage of one drive, summed over its mounted filesystems (same numbers as `df`:
 /// used = blocks - free blocks). A drive with nothing mounted reports `total_bytes == 0`.
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -244,6 +255,10 @@ pub struct DriveUsage {
     pub mounts: Vec<String>,
     /// None for older daemons; false means at least one mounted filesystem was unreadable.
     pub usage_complete: Option<bool>,
+    /// Drive descriptor for dynamic UI updates (hot-plugged external drives).
+    /// `None` when talking to an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<DriveInfo>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -265,8 +280,9 @@ pub struct HardwareSpecs {
     /// Primary battery description, e.g. "Primary Li-ion (55.6 Wh · 100% Health)". Empty on desktops.
     #[serde(default)]
     pub battery_spec: String,
-    /// Every internal drive. Empty when talking to a daemon that predates this field,
-    /// in which case clients fall back to the single `ssd_spec` line.
+    /// Every detected drive (internal first, OS drive first, then external drives).
+    /// Empty when talking to a daemon that predates this field, in which case clients fall
+    /// back to the single `ssd_spec` line.
     #[serde(default)]
     pub drives: Vec<DriveInfo>,
 }

@@ -1,23 +1,22 @@
-//! Internal storage drives: which ones exist and how full they are.
+//! Storage drives: which ones exist (internal and external) and how full they are.
 //!
 //! The functions here are deliberately pure: they take a sysfs root and plain strings instead of
 //! reading the live system, so the unit tests below can run them against fake trees. The thin
-//! wrappers at the bottom (`current_drives`, `current_usage`, `refresh_specs`) bind them to the
-//! real `/sys`, `/proc/self/mountinfo` and `statvfs`. Nothing here spawns a process: the GUI's
-//! hardware-specs call has a 500 ms timeout, and sysfs reads are sub-millisecond.
+//! wrappers at the bottom (`current_drives`, `current_usage`, `current_drives_and_usage`,
+//! `refresh_specs`) bind them to the real `/sys`, `/run/udev/data`, `/proc/1/mountinfo` and
+//! `statvfs`. Nothing here spawns a process: the GUI's hardware-specs call has a timeout, and
+//! sysfs/udev reads are sub-millisecond.
 //!
 //! Known limits (documented, not bugs):
 //! * A filesystem that spans several disks (md, LVM, multi-device btrfs) is attributed to the
 //!   first underlying disk.
-//! * Thunderbolt/USB4 NVMe enclosures look like internal PCIe NVMe drives to the kernel and
-//!   are listed.
-//! * The daemon's unit sets `ProtectHome=true`, which removes `/home` (a separate partition
-//!   only; a `/home` subvolume of `/` is fine) from the mount table the daemon sees.
+//! * The daemon's unit sets `ProtectHome=read-only`, which can hide a separate `/home` partition
+//!   from `/proc/self/mountinfo`; `/proc/1/mountinfo` and `/proc/1/root` are used when readable.
 
 use omen_types::{DriveInfo, DriveKind, DriveUsage, HardwareSpecs};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// sysfs reports sizes in 512-byte units regardless of the device's logical sector size.
 const SECTOR_BYTES: u64 = 512;
@@ -42,9 +41,185 @@ fn read_trimmed(path: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Collapse the kernel's space padding ("SAMSUNG X   ") and any runs of blanks.
+/// Collapse the kernel's space padding ("SAMSUNG X   "), strip embedded NUL bytes,
+/// and collapse any runs of blanks.
 fn tidy(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.replace('\0', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Decode udev `\xHH` hex escapes (e.g. `WDC\x20\x20WDS400T2B0A-00SM50`).
+fn unescape_udev_enc(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() && bytes[i + 1] == b'x' {
+            if let Some(val) = std::str::from_utf8(&bytes[i + 2..=i + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                out.push(val);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[derive(Debug, Default)]
+struct UdevProps {
+    id_model_enc: Option<String>,
+    id_model: Option<String>,
+    id_vendor_enc: Option<String>,
+    id_vendor: Option<String>,
+    id_ata: bool,
+}
+
+fn read_udev_block_props(udev_data_dir: &Path, devnum: &str) -> Option<UdevProps> {
+    let text = fs::read_to_string(udev_data_dir.join(format!("b{devnum}"))).ok()?;
+    let mut props = UdevProps::default();
+    for line in text.lines() {
+        let Some(kv) = line.strip_prefix("E:") else {
+            continue;
+        };
+        let Some((k, v)) = kv.split_once('=') else {
+            continue;
+        };
+        match k {
+            "ID_MODEL_ENC" => props.id_model_enc = Some(v.to_string()),
+            "ID_MODEL" => props.id_model = Some(v.to_string()),
+            "ID_VENDOR_ENC" => props.id_vendor_enc = Some(v.to_string()),
+            "ID_VENDOR" => props.id_vendor = Some(v.to_string()),
+            "ID_ATA" => props.id_ata = v.trim() == "1",
+            _ => {}
+        }
+    }
+    Some(props)
+}
+
+fn is_generic_vendor(vendor: &str) -> bool {
+    matches!(
+        vendor.trim().to_ascii_lowercase().as_str(),
+        "" | "ata" | "generic" | "scsi" | "unknown"
+    )
+}
+
+fn combine_vendor_model(vendor: Option<&str>, model: Option<&str>) -> String {
+    let v = vendor.map(tidy).unwrap_or_default();
+    let m = model.map(tidy).unwrap_or_default();
+    let v = if is_generic_vendor(&v) {
+        String::new()
+    } else {
+        v
+    };
+    match (v.is_empty(), m.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => m,
+        (false, true) => v,
+        (false, false) => {
+            if m.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) {
+                m
+            } else {
+                format!("{v} {m}")
+            }
+        }
+    }
+}
+
+/// Find the USB device directory (e.g. `.../usb4/4-2`) for a device on a USB bus.
+fn usb_ancestor_dir(real_device_path: &Path) -> Option<PathBuf> {
+    for anc in real_device_path.ancestors() {
+        let Some(name) = anc.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(parent_name) = anc
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        else {
+            continue;
+        };
+        if is_usb_bus_component(parent_name) && name.contains('-') && !name.contains(':') {
+            return Some(anc.to_path_buf());
+        }
+    }
+    None
+}
+
+fn decode_udev_field(enc: Option<&str>, plain: Option<&str>) -> Option<String> {
+    if let Some(raw) = enc {
+        let s = tidy(&unescape_udev_enc(raw));
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    if let Some(raw) = plain {
+        let normalized = if raw.contains(' ') {
+            raw.to_string()
+        } else {
+            raw.replace('_', " ")
+        };
+        let s = tidy(&normalized);
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    None
+}
+
+fn resolve_model(
+    device: &Path,
+    device_real: &Path,
+    external: bool,
+    udev: Option<&UdevProps>,
+) -> String {
+    let udev_model = udev.and_then(|u| {
+        decode_udev_field(u.id_model_enc.as_deref(), u.id_model.as_deref())
+    });
+    let udev_vendor = udev.and_then(|u| {
+        decode_udev_field(u.id_vendor_enc.as_deref(), u.id_vendor.as_deref())
+    });
+
+    if external {
+        if let Some(model) = udev_model {
+            if udev.is_some_and(|u| u.id_ata) {
+                return model;
+            }
+            return combine_vendor_model(udev_vendor.as_deref(), Some(&model));
+        }
+        let sysfs_vm = combine_vendor_model(
+            read_trimmed(&device.join("vendor")).as_deref(),
+            read_trimmed(&device.join("model")).as_deref(),
+        );
+        if !sysfs_vm.is_empty() {
+            return sysfs_vm;
+        }
+        if let Some(usb_dir) = usb_ancestor_dir(device_real) {
+            let usb_vm = combine_vendor_model(
+                read_trimmed(&usb_dir.join("manufacturer")).as_deref(),
+                read_trimmed(&usb_dir.join("product")).as_deref(),
+            );
+            if !usb_vm.is_empty() {
+                return usb_vm;
+            }
+        }
+        return read_trimmed(&device.join("name"))
+            .map(|m| tidy(&m))
+            .unwrap_or_default();
+    }
+
+    read_trimmed(&device.join("model"))
+        .or_else(|| read_trimmed(&device.join("name")))
+        .map(|m| tidy(&m))
+        .filter(|m| !m.is_empty())
+        .or(udev_model)
+        .unwrap_or_default()
 }
 
 /// NVMe multipath "head" nodes such as `nvme0c0n1` back a visible `nvme0n1`; skip them.
@@ -64,23 +239,81 @@ fn is_excluded_name(name: &str) -> bool {
         || (name.starts_with("mmcblk") && (name.contains("boot") || name.contains("rpmb")))
 }
 
-/// True for devices that hang off a USB bus or live under `/devices/virtual/`.
-fn is_external_or_virtual(real_device_path: &Path) -> bool {
-    let text = real_device_path.to_string_lossy();
-    if text.contains("/devices/virtual/") {
-        return true;
-    }
-    real_device_path.components().any(|c| {
-        let c = c.as_os_str().to_string_lossy();
-        c.len() > 3 && c.starts_with("usb") && c[3..].bytes().all(|b| b.is_ascii_digit())
-    })
+fn is_usb_bus_component(comp: &str) -> bool {
+    comp.len() > 3 && comp.starts_with("usb") && comp[3..].bytes().all(|b| b.is_ascii_digit())
 }
 
-fn classify(name: &str, rotational: bool) -> DriveKind {
+fn is_firewire_bus_component(comp: &str) -> bool {
+    comp.len() > 2 && comp.starts_with("fw") && comp[2..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// True for devices living under `/devices/virtual/`.
+fn is_virtual_device(real_device_path: &Path) -> bool {
+    real_device_path
+        .to_string_lossy()
+        .contains("/devices/virtual/")
+}
+
+/// True for devices hanging off a USB bus.
+fn is_usb_device(real_device_path: &Path) -> bool {
+    real_device_path
+        .components()
+        .any(|c| is_usb_bus_component(&c.as_os_str().to_string_lossy()))
+}
+
+/// True for devices hanging off a FireWire bus.
+fn is_firewire_device(real_device_path: &Path) -> bool {
+    real_device_path
+        .components()
+        .any(|c| is_firewire_bus_component(&c.as_os_str().to_string_lossy()))
+}
+
+/// Parse a PCI BDF address (`HHHH:HH:HH.H`) numerically into `(domain, bus, device, function)`.
+fn parse_pci_bdf(component: &str) -> Option<(u32, u8, u8, u8)> {
+    let (domain_s, rest) = component.split_once(':')?;
+    let (bus_s, rest) = rest.split_once(':')?;
+    let (dev_s, func_s) = rest.split_once('.')?;
+    if domain_s.is_empty() || bus_s.is_empty() || dev_s.is_empty() || func_s.is_empty() {
+        return None;
+    }
+    Some((
+        u32::from_str_radix(domain_s, 16).ok()?,
+        u8::from_str_radix(bus_s, 16).ok()?,
+        u8::from_str_radix(dev_s, 16).ok()?,
+        u8::from_str_radix(func_s, 16).ok()?,
+    ))
+}
+
+/// True when an ancestor PCI device is marked external/untrusted (Thunderbolt/USB4 enclosures).
+fn is_external_pci_device(sys_root: &Path, real_device_path: &Path) -> bool {
+    let devices_root = fs::canonicalize(sys_root.join("devices"))
+        .unwrap_or_else(|_| sys_root.join("devices"));
+    for anc in real_device_path.ancestors() {
+        if !anc.starts_with(&devices_root) {
+            break;
+        }
+        let Some(name) = anc.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if parse_pci_bdf(name).is_some()
+            && (read_trimmed(&anc.join("untrusted")).as_deref() == Some("1")
+                || read_trimmed(&anc.join("removable")).as_deref() == Some("removable"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn classify(name: &str, rotational: bool, is_usb: bool, is_sd: bool) -> DriveKind {
     if name.starts_with("nvme") {
         DriveKind::Nvme
+    } else if name.starts_with("mmcblk") && is_sd {
+        DriveKind::Sd
     } else if name.starts_with("mmcblk") {
         DriveKind::Emmc
+    } else if is_usb {
+        DriveKind::Usb
     } else if rotational {
         DriveKind::Hdd
     } else {
@@ -88,15 +321,18 @@ fn classify(name: &str, rotational: bool) -> DriveKind {
     }
 }
 
-/// Probe one `/sys/block/<name>` entry; `None` if it is not an internal physical drive.
-fn probe_disk(block_dir: &Path, name: &str) -> Option<DriveInfo> {
+/// Probe one `/sys/block/<name>` entry; `None` if it is virtual, optical, hidden, or empty.
+fn probe_disk(
+    sys_root: &Path,
+    block_dir: &Path,
+    name: &str,
+    udev_data_dir: Option<&Path>,
+) -> Option<(DriveInfo, PathBuf)> {
     if is_excluded_name(name) {
         return None;
     }
     let dir = block_dir.join(name);
-    if read_trimmed(&dir.join("hidden")).as_deref() == Some("1")
-        || read_trimmed(&dir.join("removable")).as_deref() == Some("1")
-    {
+    if read_trimmed(&dir.join("hidden")).as_deref() == Some("1") {
         return None;
     }
     let sectors: u64 = read_trimmed(&dir.join("size"))?.parse().ok()?;
@@ -106,24 +342,38 @@ fn probe_disk(block_dir: &Path, name: &str) -> Option<DriveInfo> {
     // A real drive has a `device` link to its controller; purely virtual block devices do not.
     let device = dir.join("device");
     let device_real = fs::canonicalize(&device).ok()?;
-    if is_external_or_virtual(&device_real) {
+    if is_virtual_device(&device_real) {
         return None;
     }
+    let removable = read_trimmed(&dir.join("removable")).as_deref() == Some("1");
+    let is_usb = is_usb_device(&device_real);
     // eMMC reports type MMC; SD cards (also `mmcblk*`) report SD and are removable media.
-    if name.starts_with("mmcblk") && read_trimmed(&device.join("type")).as_deref() != Some("MMC") {
-        return None;
-    }
+    let is_sd =
+        name.starts_with("mmcblk") && read_trimmed(&device.join("type")).as_deref() != Some("MMC");
+    let external = is_usb
+        || is_firewire_device(&device_real)
+        || is_sd
+        || removable
+        || is_external_pci_device(sys_root, &device_real);
+
+    let devnum = read_trimmed(&dir.join("dev"));
+    let udev = udev_data_dir
+        .zip(devnum.as_deref())
+        .and_then(|(udev_dir, majmin)| read_udev_block_props(udev_dir, majmin));
+
     let rotational = read_trimmed(&dir.join("queue/rotational")).as_deref() == Some("1");
-    let model = read_trimmed(&device.join("model"))
-        .or_else(|| read_trimmed(&device.join("name")))
-        .map(|m| tidy(&m))
-        .unwrap_or_default();
-    Some(DriveInfo {
-        name: name.to_string(),
-        model,
-        kind: classify(name, rotational),
-        size_bytes: sectors.saturating_mul(SECTOR_BYTES),
-    })
+    let model = resolve_model(&device, &device_real, external, udev.as_ref());
+    Some((
+        DriveInfo {
+            name: name.to_string(),
+            model,
+            kind: classify(name, rotational, is_usb, is_sd),
+            size_bytes: sectors.saturating_mul(SECTOR_BYTES),
+            external,
+            is_os: false,
+        },
+        device_real,
+    ))
 }
 
 /// Order device names the way people expect: NVMe first, then SATA/SCSI, then eMMC; digits
@@ -163,18 +413,164 @@ fn name_order_key(name: &str) -> (u8, Vec<(u8, usize, String, u64)>) {
     (family, tokens)
 }
 
-/// Every internal physical drive under `sys_root` (normally `/sys`), in natural order.
-pub fn list_internal_drives(sys_root: &Path) -> Vec<DriveInfo> {
+type HwSlotKey = (
+    Vec<(u32, u8, u8, u8)>,
+    Option<u32>,
+    Vec<u32>,
+    Option<u32>,
+);
+
+/// Map physical disk name -> OS rank (`0` = hosts `/`, `1` = hosts `/boot*`).
+fn os_ranks_from_mounts(sys_root: &Path, mounts: &[MountEntry]) -> HashMap<String, u8> {
+    let mut ranks: HashMap<String, u8> = HashMap::new();
+    for m in mounts {
+        let rank = match m.mountpoint.as_str() {
+            "/" => 0,
+            "/boot" | "/boot/efi" | "/efi" => 1,
+            _ => continue,
+        };
+        if let Some(disk) = resolve_physical_disk(sys_root, m) {
+            ranks
+                .entry(disk)
+                .and_modify(|existing| *existing = (*existing).min(rank))
+                .or_insert(rank);
+        }
+    }
+    ranks
+}
+
+fn nvme_nsid(block_entry_dir: &Path, name: &str) -> Option<u32> {
+    if let Some(nsid) = read_trimmed(&block_entry_dir.join("nsid")).and_then(|s| s.parse().ok()) {
+        return Some(nsid);
+    }
+    let rest = name.strip_prefix("nvme")?;
+    let (_, nsid_s) = rest.split_once('n')?;
+    nsid_s.parse().ok()
+}
+
+/// Stable physical topology key derived from sysfs hardware paths, independent of volatile
+/// kernel enumeration indices (`nvme0`/`nvme1`, `sda`/`sdb`, `usb4`). Returns `None` for
+/// synthetic test paths without bus addresses so natural name sorting is preserved.
+fn hw_slot_key(device_real: &Path, block_entry_dir: &Path, name: &str) -> Option<HwSlotKey> {
+    let mut pci_chain = Vec::new();
+    let mut ata_port = None;
+    let mut usb_ports = Vec::new();
+
+    let comps: Vec<String> = device_real
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+
+    for (i, comp) in comps.iter().enumerate() {
+        if let Some(bdf) = parse_pci_bdf(comp) {
+            pci_chain.push(bdf);
+        }
+        if let Some(port_s) = comp.strip_prefix("ata") {
+            if !port_s.is_empty() && port_s.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(port) = port_s.parse::<u32>() {
+                    ata_port = Some(port);
+                }
+            }
+        }
+        if i > 0 && is_usb_bus_component(&comps[i - 1]) && !comp.contains(':') {
+            if let Some((_, port_chain)) = comp.split_once('-') {
+                let parsed: Vec<u32> = port_chain
+                    .split('.')
+                    .filter_map(|p| p.parse::<u32>().ok())
+                    .collect();
+                if !parsed.is_empty() {
+                    usb_ports = parsed;
+                }
+            }
+        }
+    }
+
+    if pci_chain.is_empty() && ata_port.is_none() && usb_ports.is_empty() {
+        return None;
+    }
+
+    let nsid = if name.starts_with("nvme") {
+        nvme_nsid(block_entry_dir, name)
+    } else {
+        None
+    };
+
+    Some((pci_chain, ata_port, usb_ports, nsid))
+}
+
+fn family_rank(d: &DriveInfo) -> u8 {
+    if d.external {
+        match d.kind {
+            DriveKind::Nvme => 0,
+            DriveKind::Usb => 1,
+            DriveKind::Sd => 2,
+            _ => 3,
+        }
+    } else {
+        match d.kind {
+            DriveKind::Nvme => 0,
+            DriveKind::Ssd | DriveKind::Hdd => 1,
+            DriveKind::Emmc => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// Every physical drive under `sys_root` (internal first with OS drive first, then external),
+/// sorted deterministically across reboots.
+pub fn list_drives(
+    sys_root: &Path,
+    udev_data_dir: Option<&Path>,
+    mounts: &[MountEntry],
+) -> Vec<DriveInfo> {
     let block_dir = sys_root.join("block");
     let Ok(entries) = fs::read_dir(&block_dir) else {
         return Vec::new();
     };
-    let mut drives: Vec<DriveInfo> = entries
+    let os_ranks = os_ranks_from_mounts(sys_root, mounts);
+    let mut probed: Vec<(DriveInfo, Option<HwSlotKey>)> = entries
         .flatten()
-        .filter_map(|e| probe_disk(&block_dir, &e.file_name().to_string_lossy()))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let (mut info, device_real) = probe_disk(sys_root, &block_dir, &name, udev_data_dir)?;
+            let rank = os_ranks.get(&info.name).copied().unwrap_or(2);
+            info.is_os = rank == 0;
+            let slot_key = hw_slot_key(&device_real, &block_dir.join(&name), &name);
+            Some((info, slot_key))
+        })
         .collect();
-    drives.sort_by_key(|a| name_order_key(&a.name));
-    drives
+
+    probed.sort_by(|(a, a_slot), (b, b_slot)| {
+        let a_os = os_ranks.get(&a.name).copied().unwrap_or(2);
+        let b_os = os_ranks.get(&b.name).copied().unwrap_or(2);
+        (
+            a.external,
+            a_os,
+            family_rank(a),
+            a_slot.is_none(),
+            a_slot,
+            name_order_key(&a.name),
+        )
+            .cmp(&(
+                b.external,
+                b_os,
+                family_rank(b),
+                b_slot.is_none(),
+                b_slot,
+                name_order_key(&b.name),
+            ))
+    });
+
+    probed.into_iter().map(|(d, _)| d).collect()
+}
+
+/// Every internal physical drive under `sys_root` (normally `/sys`), in natural order.
+#[cfg(test)]
+pub fn list_internal_drives(sys_root: &Path) -> Vec<DriveInfo> {
+    list_drives(sys_root, None, &[])
+        .into_iter()
+        .filter(|d| !d.external)
+        .collect()
 }
 
 // ── Mount table ──────────────────────────────────────────────────────────────
@@ -353,6 +749,7 @@ pub fn drive_usage(
         .map(|d| DriveUsage {
             name: d.name.clone(),
             usage_complete: Some(true),
+            info: Some(d.clone()),
             ..Default::default()
         })
         .collect();
@@ -404,10 +801,10 @@ pub fn size_gb(bytes: u64) -> u64 {
     (bytes as f64 / 1e9).round() as u64
 }
 
-/// The old single-line `ssd_spec` text, now describing the first drive; empty if there is none
-/// (the GUI then shows its own "Unknown" default instead of the old fake "NVMe SSD").
+/// The old single-line `ssd_spec` text, describing the first internal (OS) drive; empty if
+/// there is none (the GUI then shows its own "Unknown" default instead of the old fake "NVMe SSD").
 pub fn legacy_ssd_spec(drives: &[DriveInfo]) -> String {
-    let Some(first) = drives.first() else {
+    let Some(first) = drives.iter().find(|d| !d.external).or_else(|| drives.first()) else {
         return String::new();
     };
     let model = if first.model.is_empty() {
@@ -423,10 +820,14 @@ pub fn legacy_ssd_spec(drives: &[DriveInfo]) -> String {
     )
 }
 
-/// `(used_gb, total_gb, fraction)` of the first drive, for the old scalar `disk_*` fields.
-/// They describe the same drive as `legacy_ssd_spec`, so an old GUI's label and bar agree.
+/// `(used_gb, total_gb, fraction)` of the first internal (OS) drive, for the old scalar `disk_*`
+/// fields. They describe the same drive as `legacy_ssd_spec`, so an old GUI's label and bar agree.
 pub fn legacy_disk_fields(usage: &[DriveUsage]) -> (f64, f64, f64) {
-    let Some(first) = usage.first() else {
+    let Some(first) = usage
+        .iter()
+        .find(|u| u.info.as_ref().is_none_or(|i| !i.external))
+        .or_else(|| usage.first())
+    else {
         return (0.0, 0.0, 0.0);
     };
     let used = first.used_bytes as f64 / 1e9;
@@ -441,22 +842,33 @@ pub fn legacy_disk_fields(usage: &[DriveUsage]) -> (f64, f64, f64) {
 
 // ── Bindings to the live system ──────────────────────────────────────────────
 
-/// Internal drives of the machine this daemon runs on.
-pub fn current_drives() -> Vec<DriveInfo> {
-    list_internal_drives(Path::new("/sys"))
-}
-
-/// Live per-drive usage for `drives` (one entry each, same order).
-pub fn current_usage(drives: &[DriveInfo]) -> Vec<DriveUsage> {
+fn read_live_mounts() -> Vec<MountEntry> {
     let text = fs::read_to_string("/proc/1/mountinfo")
         .or_else(|_| fs::read_to_string("/proc/self/mountinfo"))
         .unwrap_or_default();
-    drive_usage(
-        drives,
-        &parse_mountinfo(&text),
-        Path::new("/sys"),
-        &statvfs_bytes,
-    )
+    parse_mountinfo(&text)
+}
+
+/// All detected drives (internal first with OS drive first, then external) on the live system.
+pub fn current_drives() -> Vec<DriveInfo> {
+    let mounts = read_live_mounts();
+    list_drives(Path::new("/sys"), Some(Path::new("/run/udev/data")), &mounts)
+}
+
+/// Live per-drive usage for `drives` (one entry each, same order).
+#[cfg(test)]
+pub fn current_usage(drives: &[DriveInfo]) -> Vec<DriveUsage> {
+    let mounts = read_live_mounts();
+    drive_usage(drives, &mounts, Path::new("/sys"), &statvfs_bytes)
+}
+
+/// Live drives and per-drive usage computed from a single `/proc/1/mountinfo` read.
+pub fn current_drives_and_usage() -> (Vec<DriveInfo>, Vec<DriveUsage>) {
+    let mounts = read_live_mounts();
+    let sys = Path::new("/sys");
+    let drives = list_drives(sys, Some(Path::new("/run/udev/data")), &mounts);
+    let usage = drive_usage(&drives, &mounts, sys, &statvfs_bytes);
+    (drives, usage)
 }
 
 /// Refresh the drive-related fields of a (possibly cached) specs struct in place.
@@ -584,6 +996,20 @@ mod tests {
         fn devnum(&self, majmin: &str, class_name: &str) {
             let target = fs::canonicalize(self.root.join("class/block").join(class_name)).unwrap();
             symlink(target, self.root.join("dev/block").join(majmin)).unwrap();
+        }
+
+        fn devnum_attr(&self, disk: &str, majmin: &str) {
+            self.disk_attr(disk, "dev", majmin);
+        }
+
+        fn udev_dir(&self) -> PathBuf {
+            self.root.join("udev_data")
+        }
+
+        fn udev_file(&self, majmin: &str, content: &str) {
+            let dir = self.udev_dir();
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("b{majmin}")), content).unwrap();
         }
     }
 
@@ -1153,6 +1579,7 @@ mod tests {
             model: "WDC WD20SPZX".into(),
             kind: DriveKind::Hdd,
             size_bytes: 2_000_398_934_016,
+            ..Default::default()
         };
         assert_eq!(legacy_ssd_spec(&[hdd]), "WDC WD20SPZX  ·  2000 GB HDD");
     }
@@ -1269,6 +1696,281 @@ mod tests {
         let future: DriveInfo = serde_json::from_str(r#"{"name":"x","kind":"optane","extra":1}"#)
             .expect("unknown kind and fields must not fail");
         assert_eq!(future.kind, DriveKind::Other);
+    }
+
+    // ── deterministic NVMe ordering & external drives ──
+
+    #[test]
+    fn swapped_nvme_kernel_names_still_put_os_drive_first() {
+        let t = Tree::new("swapped-nvme");
+        // Secondary drive enumerated as nvme0n1 on PCI 06:00.0
+        t.disk(
+            "nvme0n1",
+            "pci0000:00/0000:00:02.1/0000:06:00.0/nvme/nvme0",
+            3_907_029_168,
+            false,
+            Some("Sabrent Rocket Q4"),
+        );
+        // OS drive enumerated as nvme1n1 on PCI 02:00.0
+        t.disk(
+            "nvme1n1",
+            "pci0000:00/0000:00:01.2/0000:02:00.0/nvme/nvme1",
+            2_000_409_264,
+            false,
+            Some("SAMSUNG MZVL81T0HFLB-00BH1"),
+        );
+        t.partition("nvme0n1", "nvme0n1p1", 1);
+        t.partition("nvme1n1", "nvme1n1p1", 1);
+        t.partition("nvme1n1", "nvme1n1p2", 2);
+
+        let mounts = parse_mountinfo(
+            "\
+42 1 0:36 /@ / rw - btrfs /dev/nvme1n1p2 rw,subvol=/@
+173 42 0:49 / /mnt/data rw - btrfs /dev/nvme0n1p1 rw
+181 42 259:3 / /boot rw - vfat /dev/nvme1n1p1 rw
+",
+        );
+
+        let drives = list_drives(t.sys(), None, &mounts);
+        assert_eq!(drives.len(), 2);
+        assert_eq!(drives[0].name, "nvme1n1");
+        assert_eq!(drives[0].model, "SAMSUNG MZVL81T0HFLB-00BH1");
+        assert!(drives[0].is_os);
+        assert!(!drives[0].external);
+
+        assert_eq!(drives[1].name, "nvme0n1");
+        assert_eq!(drives[1].model, "Sabrent Rocket Q4");
+        assert!(!drives[1].is_os);
+        assert!(!drives[1].external);
+
+        assert_eq!(
+            legacy_ssd_spec(&drives),
+            "SAMSUNG MZVL81T0HFLB-00BH1  ·  1024 GB NVMe"
+        );
+        let usage = drive_usage(&drives, &mounts, t.sys(), &|mp| match mp {
+            "/" => Some(FsUsage {
+                used: 100,
+                total: 1000,
+            }),
+            "/boot" => Some(FsUsage {
+                used: 10,
+                total: 100,
+            }),
+            "/mnt/data" => Some(FsUsage {
+                used: 500,
+                total: 2000,
+            }),
+            _ => None,
+        });
+        assert_eq!(usage[0].name, "nvme1n1");
+        assert_eq!(usage[0].used_bytes, 110);
+        let (used_gb, total_gb, _) = legacy_disk_fields(&usage);
+        assert!((used_gb - 110.0 / 1e9).abs() < 1e-9);
+        assert!((total_gb - 1100.0 / 1e9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn os_drive_in_higher_pci_slot_still_sorts_first() {
+        let t = Tree::new("os-high-slot");
+        t.disk(
+            "nvme0n1",
+            "pci0000:00/0000:00:02.1/0000:06:00.0/nvme/nvme0",
+            2_000_409_264,
+            false,
+            Some("OS Drive"),
+        );
+        t.disk(
+            "nvme1n1",
+            "pci0000:00/0000:00:01.2/0000:02:00.0/nvme/nvme1",
+            2_000_409_264,
+            false,
+            Some("Secondary Drive"),
+        );
+        t.partition("nvme0n1", "nvme0n1p1", 1);
+        let mounts = parse_mountinfo("40 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw\n");
+        let drives = list_drives(t.sys(), None, &mounts);
+        assert_eq!(drives[0].name, "nvme0n1");
+        assert!(drives[0].is_os);
+        assert_eq!(drives[1].name, "nvme1n1");
+        assert!(!drives[1].is_os);
+    }
+
+    #[test]
+    fn pci_slot_order_keeps_nvme_stable_without_mounts() {
+        let t = Tree::new("pci-slot-no-mounts");
+        t.disk(
+            "nvme0n1",
+            "pci0000:00/0000:00:02.1/0000:06:00.0/nvme/nvme0",
+            1_000_000,
+            false,
+            Some("Slot 06"),
+        );
+        t.disk(
+            "nvme1n1",
+            "pci0000:00/0000:00:01.2/0000:02:00.0/nvme/nvme1",
+            1_000_000,
+            false,
+            Some("Slot 02"),
+        );
+        let drives = list_drives(t.sys(), None, &[]);
+        assert_eq!(drives[0].name, "nvme1n1");
+        assert_eq!(drives[1].name, "nvme0n1");
+    }
+
+    #[test]
+    fn luks_root_marks_underlying_nvme_as_os_and_sorts_first() {
+        let t = Tree::new("luks-os-order");
+        t.disk(
+            "nvme0n1",
+            "pci0000:00/0000:00:02.1/0000:06:00.0/nvme/nvme0",
+            2_000_000,
+            false,
+            Some("Data"),
+        );
+        t.disk(
+            "nvme1n1",
+            "pci0000:00/0000:00:01.2/0000:02:00.0/nvme/nvme1",
+            1_000_000,
+            false,
+            Some("Encrypted OS"),
+        );
+        t.partition("nvme1n1", "nvme1n1p2", 2);
+        t.dm("dm-0", "cryptroot", "nvme1n1p2");
+        let mounts = parse_mountinfo("40 1 254:0 / / rw - ext4 /dev/mapper/cryptroot rw\n");
+        let drives = list_drives(t.sys(), None, &mounts);
+        assert_eq!(drives[0].name, "nvme1n1");
+        assert!(drives[0].is_os);
+        assert_eq!(drives[1].name, "nvme0n1");
+        assert!(!drives[1].is_os);
+    }
+
+    #[test]
+    fn usb_sata_bridge_uses_udev_sat_model_and_reports_usage() {
+        let t = Tree::new("usb-sat");
+        t.disk(
+            "nvme0n1",
+            NVME0_HW,
+            2_000_409_264,
+            false,
+            Some("Internal OS"),
+        );
+        t.partition("nvme0n1", "nvme0n1p1", 1);
+
+        // Sabrent JMS579 USB-to-SATA bridge: blank sysfs model, rotational=1, removable=0
+        t.disk(
+            "sda",
+            "pci0000:00/0000:00:08.1/0000:07:00.4/usb4/4-2/4-2:1.0/host0/target0:0:0/0:0:0:0",
+            7_814_037_168,
+            true,
+            Some("        \0"),
+        );
+        t.hw_attr(
+            "pci0000:00/0000:00:08.1/0000:07:00.4/usb4/4-2/4-2:1.0/host0/target0:0:0/0:0:0:0",
+            "vendor",
+            "SABRENT ",
+        );
+        t.devnum_attr("sda", "8:0");
+        t.partition("sda", "sda1", 1);
+        t.udev_file(
+            "8:0",
+            "\
+E:ID_ATA=1
+E:ID_MODEL=WDC_WDS400T2B0A-00SM50
+E:ID_MODEL_ENC=WDC\\x20\\x20WDS400T2B0A-00SM50\\x20\\x20\\x20
+E:ID_USB_VENDOR=SABRENT
+E:ID_USB_MODEL=JMS579
+",
+        );
+
+        let mounts = parse_mountinfo(
+            "\
+40 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw
+177 40 8:1 / /mnt/external-vm rw - ext4 /dev/sda1 rw
+",
+        );
+        let drives = list_drives(t.sys(), Some(&t.udev_dir()), &mounts);
+        assert_eq!(drives.len(), 2);
+        assert_eq!(drives[0].name, "nvme0n1");
+        assert!(!drives[0].external);
+
+        assert_eq!(drives[1].name, "sda");
+        assert!(drives[1].external);
+        assert!(!drives[1].is_os);
+        assert_eq!(drives[1].kind, DriveKind::Usb);
+        assert_eq!(drives[1].model, "WDC WDS400T2B0A-00SM50");
+
+        let usage = drive_usage(&drives, &mounts, t.sys(), &|mp| match mp {
+            "/" => Some(FsUsage {
+                used: 100,
+                total: 1000,
+            }),
+            "/mnt/external-vm" => Some(FsUsage {
+                used: 300,
+                total: 4000,
+            }),
+            _ => None,
+        });
+        assert_eq!(usage.len(), 2);
+        assert_eq!(usage[1].mounts, vec!["/mnt/external-vm"]);
+        assert_eq!(usage[1].used_bytes, 300);
+        assert_eq!(usage[1].info.as_ref(), Some(&drives[1]));
+    }
+
+    #[test]
+    fn external_usb_flash_sd_card_and_thunderbolt_nvme_are_detected_while_empty_reader_is_hidden()
+    {
+        let t = Tree::new("ext-all");
+        // USB flash drive with removable=1 and manufacturer/product on USB parent
+        let usb_dev = "pci0000:00/0000:00:14.0/usb1/1-2";
+        t.disk(
+            "sdb",
+            &format!("{usb_dev}/1-2:1.0/host1/target1:0:0/1:0:0:0"),
+            125_000_000,
+            false,
+            None,
+        );
+        t.disk_attr("sdb", "removable", "1");
+        t.hw_attr(usb_dev, "manufacturer", "SanDisk");
+        t.hw_attr(usb_dev, "product", "Ultra Fit");
+
+        // Empty USB card reader (size = 0) must stay hidden
+        t.disk(
+            "sdc",
+            "pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0/host2/target2:0:0/2:0:0:0",
+            0,
+            false,
+            Some("Card Reader"),
+        );
+        t.disk_attr("sdc", "removable", "1");
+
+        // SD card
+        t.disk(
+            "mmcblk1",
+            "platform/soc/mmc_host/mmc1/mmc1:aaaa",
+            62_333_952,
+            false,
+            None,
+        );
+        t.hw_attr("platform/soc/mmc_host/mmc1/mmc1:aaaa", "type", "SD");
+        t.hw_attr("platform/soc/mmc_host/mmc1/mmc1:aaaa", "name", "SD64G");
+
+        // Thunderbolt/USB4 PCIe NVMe enclosure (untrusted=1 on PCI device)
+        let tb_pci = "pci0000:00/0000:00:03.1/0000:09:00.0";
+        t.disk(
+            "nvme2n1",
+            &format!("{tb_pci}/nvme/nvme2"),
+            1_000_000,
+            false,
+            Some("TB4 Enclosure"),
+        );
+        t.hw_attr(tb_pci, "untrusted", "1");
+
+        let drives = list_drives(t.sys(), None, &[]);
+        assert_eq!(drives.len(), 3, "{drives:?}");
+        // External order: Ext NVMe, USB, SD
+        assert_eq!((drives[0].name.as_str(), drives[0].kind, drives[0].external), ("nvme2n1", DriveKind::Nvme, true));
+        assert_eq!((drives[1].name.as_str(), drives[1].kind, drives[1].external, drives[1].model.as_str()), ("sdb", DriveKind::Usb, true, "SanDisk Ultra Fit"));
+        assert_eq!((drives[2].name.as_str(), drives[2].kind, drives[2].external, drives[2].model.as_str()), ("mmcblk1", DriveKind::Sd, true, "SD64G"));
     }
 
     /// Prints what this very machine reports. Run with:

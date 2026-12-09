@@ -74,6 +74,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("mon_disk", "SSD"),
     ("mon_disk_unmounted", "not mounted"),
     ("mon_drive_mounts", "Mounted at: {}"),
+    ("mon_drive_external", "External"),
+    ("mon_drive_os", "OS"),
     ("mon_rpm", "RPM"),
     ("battery_health", "Battery Health"),
     ("bat_cycles", "Cycle Count"),
