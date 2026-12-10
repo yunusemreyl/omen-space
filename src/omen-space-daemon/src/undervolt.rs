@@ -165,6 +165,39 @@ impl UndervoltConfig {
         serde_json::to_value(cfg).map_err(|e| e.to_string())
     }
 
+    /// TuningStartupRecoveryGuard: the flag is set while offsets are applied
+    /// and cleared only by a clean shutdown (or an explicit `Confirm`). If it is
+    /// still set at startup, the previous session crashed, froze or lost power
+    /// with offsets applied: zero them. Returns the planes that were non-zero,
+    /// or `None` if there was nothing to recover.
+    fn recover_after_unclean_shutdown(&mut self) -> Option<Vec<String>> {
+        if !self.pending_confirmation {
+            return None;
+        }
+        let mut was_set: Vec<String> = self
+            .offsets
+            .iter()
+            .filter(|(_, &mv)| mv != 0)
+            .map(|(p, _)| p.clone())
+            .collect();
+        was_set.sort();
+        for mv in self.offsets.values_mut() {
+            *mv = 0;
+        }
+        self.pending_confirmation = false;
+        Some(was_set)
+    }
+
+    /// Offsets are applied for this session.
+    fn arm(&mut self) {
+        self.pending_confirmation = true;
+    }
+
+    /// Clean shutdown. Returns true if the flag was set (config needs saving).
+    fn disarm_on_clean_shutdown(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_confirmation, false)
+    }
+
     fn load() -> Self {
         if let Ok(data) = std::fs::read_to_string(CONFIG_PATH) {
             serde_json::from_str(&data).unwrap_or_default()
@@ -299,7 +332,13 @@ impl UndervoltService {
 
         if available {
             svc.check_startup_recovery().await;
-            svc.apply_all_offsets().await;
+            if svc.apply_all_offsets().await > 0 {
+                // Re-arm the crash guard for this session: the offsets are kept
+                // only if it ends with a clean shutdown (`mark_clean_shutdown`).
+                let mut cfg = svc.config.lock().await;
+                cfg.arm();
+                cfg.save();
+            }
             svc.restore_saved_tcc_offset().await;
         } else {
             if is_amd {
@@ -312,11 +351,14 @@ impl UndervoltService {
         Ok(svc)
     }
 
-    async fn apply_all_offsets(&self) {
+    /// Re-apply the saved voltage offsets. Returns how many non-zero offsets
+    /// were applied.
+    async fn apply_all_offsets(&self) -> usize {
         if self.voltage_locked {
             info!("Undervolt: CPU voltage control is hardware-locked on this SKU; skipping MSR 0x150 startup restore (#313).");
-            return;
+            return 0;
         }
+        let mut applied = 0;
         let cfg = self.config.lock().await.clone();
         for (plane, &mv) in &cfg.offsets {
             if mv == 0 {
@@ -329,6 +371,7 @@ impl UndervoltService {
                         .arg(format!("--set-coall={}", count))
                         .output();
                     info!("Undervolt: AMD Curve Optimizer restored to {}", count);
+                    applied += 1;
                 }
             } else {
                 if let Some(idx) = plane_index(plane) {
@@ -336,12 +379,14 @@ impl UndervoltService {
                     let val = pack_offset_write(idx, bits);
                     if write_msr(val, MSR_VOLTAGE_OFFSETS) {
                         info!("Undervolt: restored {} = {}mV", plane, mv);
+                        applied += 1;
                     } else {
                         warn!("Undervolt: failed to restore {} = {}mV", plane, mv);
                     }
                 }
             }
         }
+        applied
     }
 
     /// The TCC offset lives in MSR 0x1a2, which firmware resets on every boot, so a saved
@@ -377,16 +422,50 @@ impl UndervoltService {
 
     async fn check_startup_recovery(&self) {
         let mut cfg = self.config.lock().await;
-        if cfg.pending_confirmation {
-            warn!(
-                "Undervolt: System crashed or rebooted without confirming the undervolt settings!"
-            );
-            warn!("Undervolt: TuningStartupRecoveryGuard triggered. Resetting all offsets to 0.");
-            for mv in cfg.offsets.values_mut() {
-                *mv = 0;
+        let Some(was_set) = cfg.recover_after_unclean_shutdown() else {
+            return;
+        };
+        warn!(
+            "Undervolt: the last session with voltage offsets did not end with a clean shutdown (crash, freeze or power loss)."
+        );
+        warn!("Undervolt: TuningStartupRecoveryGuard triggered. Resetting all offsets to 0.");
+        cfg.save();
+        drop(cfg);
+        // A full crash or power loss resets the CPU anyway, but if only the
+        // daemon died the old offsets are still applied in hardware: write 0
+        // explicitly so the CPU matches the reset config.
+        if self.voltage_locked {
+            return;
+        }
+        for plane in was_set {
+            if self.is_amd {
+                if plane == "core" {
+                    let _ = std::process::Command::new("ryzenadj")
+                        .arg("--set-coall=0")
+                        .output();
+                }
+            } else if let Some(idx) = plane_index(&plane) {
+                if write_msr(
+                    pack_offset_write(idx, convert_offset(0)),
+                    MSR_VOLTAGE_OFFSETS,
+                ) {
+                    info!("Undervolt: reset {} to 0mV in hardware", plane);
+                } else {
+                    warn!("Undervolt: could not reset {} to 0mV in hardware", plane);
+                }
             }
-            cfg.pending_confirmation = false;
+        }
+    }
+
+    /// Clean daemon shutdown (normal reboot / power-off / service stop): the
+    /// offsets survived the session, so they are kept for the next boot.
+    /// A crash, freeze or power loss never gets here, so the flag stays set and
+    /// the next start resets the offsets (`check_startup_recovery`).
+    pub async fn mark_clean_shutdown(&self) {
+        let mut cfg = self.config.lock().await;
+        if cfg.disarm_on_clean_shutdown() {
             cfg.save();
+            info!("Undervolt: clean shutdown; keeping voltage offsets for the next boot.");
         }
     }
 
@@ -781,6 +860,54 @@ impl UndervoltService {
 
 #[cfg(test)]
 mod tests {
+    fn cfg_with_cache(mv: i32) -> super::UndervoltConfig {
+        let mut c = super::UndervoltConfig::default();
+        c.offsets.insert("cache".into(), mv);
+        c
+    }
+
+    #[test]
+    fn offsets_survive_a_clean_reboot() {
+        // Session 1: the user applies an offset, then reboots normally.
+        let mut c = cfg_with_cache(-50);
+        c.arm();
+        assert!(c.disarm_on_clean_shutdown());
+        // Boot 2: nothing to recover, offset kept.
+        assert_eq!(c.recover_after_unclean_shutdown(), None);
+        assert_eq!(c.offsets["cache"], -50);
+    }
+
+    #[test]
+    fn offsets_are_reset_after_a_crash() {
+        let mut c = cfg_with_cache(-50);
+        c.arm();
+        // No clean shutdown (crash / freeze / power loss): the planes that
+        // were set are reported so they can be zeroed in hardware too.
+        assert_eq!(
+            c.recover_after_unclean_shutdown(),
+            Some(vec!["cache".to_string()])
+        );
+        assert!(c.offsets.values().all(|&v| v == 0));
+        assert!(!c.pending_confirmation);
+    }
+
+    #[test]
+    fn a_crash_in_a_later_session_still_resets() {
+        let mut c = cfg_with_cache(-50);
+        c.arm();
+        assert!(c.disarm_on_clean_shutdown()); // clean reboot
+        assert_eq!(c.recover_after_unclean_shutdown(), None); // boot 2: kept...
+        c.arm(); // ...and re-armed when re-applied at startup
+        assert!(c.recover_after_unclean_shutdown().is_some()); // boot 2 crashes -> reset on boot 3
+        assert_eq!(c.offsets["cache"], 0);
+    }
+
+    #[test]
+    fn clean_shutdown_without_offsets_changes_nothing() {
+        let mut c = super::UndervoltConfig::default();
+        assert!(!c.disarm_on_clean_shutdown());
+    }
+
     #[test]
     fn saved_tcc_offset_is_restored_only_when_set_and_different() {
         use super::UndervoltService as U;

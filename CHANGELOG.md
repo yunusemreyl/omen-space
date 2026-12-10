@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Fixed
+- **Undervolt offsets reset on every reboot (`omen-space-daemon`):** The crash guard (`TuningStartupRecoveryGuard`) saved every voltage offset as `pending_confirmation` and zeroed it at the next start unless a `Confirm` D-Bus call cleared the flag, but nothing ever called `Confirm`, so every normal reboot was treated as a crash and offsets were lost. The flag is now cleared on a clean daemon shutdown (normal reboot / power-off / service stop) and re-armed whenever offsets are re-applied at startup, so offsets survive normal reboots while a crash, freeze or power loss in *any* session still resets them to 0.
 - **Network Booster status no longer stuck on "no default route" (`omen-gui`, `omen-space-daemon`, `omen-cli`):** The Network page read the lag-reduction / game-priority / Dual Force status only once when it opened, so an error from the first seconds after boot (before NetworkManager brings up a route) stayed on screen after the daemon had already applied CAKE. The page now refreshes its badges every 3 s while visible (without touching the bandwidth fields being edited). Having no default route is no longer reported as an error: the daemon reports a new `waiting_for_network` status (GUI badge **Waiting for network**, CLI `waiting for a network connection`) and re-checks every 2 s instead of 16 s, so shaping starts right after the network comes up.
 
 ## [2.8.1] - 2026-12-08
