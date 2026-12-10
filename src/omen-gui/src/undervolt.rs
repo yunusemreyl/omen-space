@@ -102,7 +102,7 @@ pub fn build_page() -> gtk::Box {
                     init_battery_stop = bs.clamp(50.0, 95.0);
                 }
                 if let Some(br) = json.get("battery_start").and_then(|v| v.as_f64()) {
-                    init_battery_start = br.clamp(20.0, 90.0);
+                    init_battery_start = br.clamp(20.0, (init_battery_stop - 1.0).max(20.0));
                 }
                 if let Some(bh) = json.get("battery_off_hold").and_then(|v| v.as_bool()) {
                     init_battery_off_hold = bh;
@@ -187,8 +187,9 @@ pub fn build_page() -> gtk::Box {
         .title(i18n::t("battery_limit_start"))
         .subtitle(i18n::t("battery_limit_start_sub"))
         .build();
-    let start_spin = gtk::SpinButton::with_range(20.0, 90.0, 5.0);
-    start_spin.set_value(init_battery_start.min((init_battery_stop - 5.0).max(20.0)));
+    let init_max_start = (init_battery_stop - 1.0).max(20.0);
+    let start_spin = gtk::SpinButton::with_range(20.0, init_max_start, 5.0);
+    start_spin.set_value(init_battery_start.clamp(20.0, init_max_start));
     start_spin.set_valign(gtk::Align::Center);
     start_row.add_suffix(&start_spin);
     start_row.set_sensitive(init_battery_care);
@@ -201,7 +202,9 @@ pub fn build_page() -> gtk::Box {
     off_hold_row.set_active(init_battery_off_hold);
     off_hold_row.set_sensitive(init_battery_care);
     bat_group.add(&off_hold_row);
-    // Cleared when the daemon reports the firmware rejects the `hold` mode.
+    // Tracked from daemon GetBatteryLimitState so UI updates never re-enable unsupported rows.
+    let bat_supported = Rc::new(std::cell::Cell::new(true));
+    let native_only = Rc::new(std::cell::Cell::new(false));
     let off_hold_supported = Rc::new(std::cell::Cell::new(true));
 
     let bypass_row = adw::SwitchRow::builder()
@@ -215,26 +218,132 @@ pub fn build_page() -> gtk::Box {
     page.append(&bat_group);
 
     let syncing_battery = Rc::new(std::cell::Cell::new(false));
+    let bat_debounce_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
     let update_bat_ui = {
         let stop_r = stop_row.clone();
         let start_r = start_row.clone();
         let hold_r = off_hold_row.clone();
+        let sup_flag = bat_supported.clone();
+        let native_flag = native_only.clone();
         let hold_ok = off_hold_supported.clone();
         let byp_r = bypass_row.clone();
         let badge = bat_status_badge.clone();
         let bat_sw = battery_row.clone();
         Rc::new(move || {
-            let active = bat_sw.is_active();
+            let supported = sup_flag.get();
+            let active = supported && bat_sw.is_active();
             let byp = byp_r.is_active();
+            bat_sw.set_sensitive(supported);
             stop_r.set_sensitive(active);
-            start_r.set_sensitive(active);
-            hold_r.set_sensitive(active && hold_ok.get());
+            start_r.set_sensitive(active && !native_flag.get());
+            hold_r.set_sensitive(active && !native_flag.get() && hold_ok.get());
             byp_r.set_sensitive(active);
-            if !active {
+            if !supported {
+                badge.set_label(i18n::t("battery_limit_status_unsupported"));
+                badge.set_css_classes(&["badge-warn"]);
+            } else if !active {
                 badge.set_label(i18n::t("battery_limit_status_off"));
                 badge.set_css_classes(&["badge-neutral"]);
             } else if byp {
                 badge.set_label(i18n::t("battery_limit_status_bypassed"));
+                badge.set_css_classes(&["badge-accent"]);
+            } else {
+                badge.set_label(i18n::t("battery_limit_status_limiting"));
+                badge.set_css_classes(&["badge-ok"]);
+            }
+        })
+    };
+
+    let apply_bat_state = {
+        let guard = syncing_battery.clone();
+        let bat_sw = battery_row.clone();
+        let stop_sp = stop_spin.clone();
+        let start_sp = start_spin.clone();
+        let hold_sw = off_hold_row.clone();
+        let byp_sw = bypass_row.clone();
+        let stop_r = stop_row.clone();
+        let start_r = start_row.clone();
+        let hold_r = off_hold_row.clone();
+        let sup_flag = bat_supported.clone();
+        let native_flag = native_only.clone();
+        let hold_ok = off_hold_supported.clone();
+        let byp_r = bypass_row.clone();
+        let badge = bat_status_badge.clone();
+        Rc::new(move |val: &serde_json::Value| {
+            let supported = val
+                .get("supported")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let enabled = val
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let stop = val
+                .get("stop")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(80.0)
+                .clamp(50.0, 95.0);
+            let max_start = (stop - 1.0).max(20.0);
+            let start = val
+                .get("start")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(75.0)
+                .clamp(20.0, max_start);
+            let off_hold = val
+                .get("off_hold")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let bypass = val.get("bypass").and_then(|v| v.as_bool()).unwrap_or(false);
+            let off_hold_sup = val
+                .get("off_hold_supported")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let lim_state = val
+                .get("limiter_state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("off");
+            let backend = val
+                .get("backend")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none");
+
+            guard.set(true);
+            bat_sw.set_active(enabled);
+            stop_sp.set_value(stop);
+            start_sp.set_range(20.0, max_start);
+            start_sp.set_value(start);
+            hold_sw.set_active(off_hold);
+            byp_sw.set_active(bypass);
+            guard.set(false);
+
+            save_battery_settings(enabled, stop, start, off_hold);
+
+            let is_native = backend == "native_threshold";
+            sup_flag.set(supported);
+            native_flag.set(is_native);
+            hold_ok.set(off_hold_sup);
+
+            bat_sw.set_sensitive(supported);
+            stop_r.set_sensitive(supported && enabled);
+            start_r.set_sensitive(supported && enabled && !is_native);
+            if !off_hold_sup {
+                hold_r.set_subtitle(i18n::t("battery_limit_off_hold_unsupported"));
+            }
+            hold_r.set_sensitive(supported && enabled && !is_native && off_hold_sup);
+            byp_r.set_sensitive(supported && enabled);
+
+            if !supported {
+                badge.set_label(i18n::t("battery_limit_status_unsupported"));
+                badge.set_css_classes(&["badge-warn"]);
+            } else if !enabled {
+                badge.set_label(i18n::t("battery_limit_status_off"));
+                badge.set_css_classes(&["badge-neutral"]);
+            } else if bypass {
+                badge.set_label(i18n::t("battery_limit_status_bypassed"));
+                badge.set_css_classes(&["badge-accent"]);
+            } else if lim_state == "charging" {
+                badge.set_label(i18n::t("battery_limit_status_charging"));
                 badge.set_css_classes(&["badge-accent"]);
             } else {
                 badge.set_label(i18n::t("battery_limit_status_limiting"));
@@ -250,153 +359,180 @@ pub fn build_page() -> gtk::Box {
         let hold_sw = off_hold_row.clone();
         let ui = update_bat_ui.clone();
         let guard = syncing_battery.clone();
+        let apply_state = apply_bat_state.clone();
         Rc::new(move || {
             if guard.get() {
                 return;
             }
-            let stop_v = stop_sp.value() as u32;
-            let start_v = (start_sp.value() as u32).min(stop_v.saturating_sub(1).max(20));
-            if start_sp.value() as u32 != start_v {
-                guard.set(true);
+            let stop_v = (stop_sp.value().round() as u32).clamp(50, 95);
+            let max_start = stop_v.saturating_sub(1).max(20);
+            let start_v = (start_sp.value().round() as u32).clamp(20, max_start);
+            guard.set(true);
+            start_sp.set_range(20.0, max_start as f64);
+            if start_sp.value().round() as u32 != start_v {
                 start_sp.set_value(start_v as f64);
-                guard.set(false);
             }
-            save_battery_settings(
-                bat_sw.is_active(),
-                stop_sp.value(),
-                start_sp.value(),
-                hold_sw.is_active(),
-            );
+            guard.set(false);
+            let enabled = bat_sw.is_active();
+            let off_hold = hold_sw.is_active();
+            save_battery_settings(enabled, stop_v as f64, start_v as f64, off_hold);
             ui();
-            crate::daemon_client::set_battery_limit_config_sync(
-                bat_sw.is_active(),
-                stop_v,
-                start_v,
-                hold_sw.is_active(),
-            );
+            let apply_after = apply_state.clone();
+            glib::spawn_future_local(async move {
+                if crate::daemon_client::set_battery_limit_config_async(
+                    enabled, stop_v, start_v, off_hold,
+                )
+                .await
+                .is_ok()
+                {
+                    if let Ok(state_json) =
+                        crate::daemon_client::get_battery_limit_state_async().await
+                    {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&state_json) {
+                            apply_after(&val);
+                        }
+                    }
+                }
+            });
+        })
+    };
+
+    let schedule_bat_cfg = {
+        let timer = bat_debounce_timer.clone();
+        let send = send_bat_cfg.clone();
+        Rc::new(move || {
+            if let Some(id) = timer.borrow_mut().take() {
+                id.remove();
+            }
+            let timer_done = timer.clone();
+            let send_done = send.clone();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                    *timer_done.borrow_mut() = None;
+                    send_done();
+                });
+            *timer.borrow_mut() = Some(id);
         })
     };
 
     {
         let f = send_bat_cfg.clone();
-        battery_row.connect_active_notify(move |_| f());
+        let timer = bat_debounce_timer.clone();
+        battery_row.connect_active_notify(move |_| {
+            if let Some(id) = timer.borrow_mut().take() {
+                id.remove();
+            }
+            f();
+        });
     }
     {
-        let f = send_bat_cfg.clone();
-        stop_spin.connect_value_changed(move |_| f());
+        let sched = schedule_bat_cfg.clone();
+        let guard = syncing_battery.clone();
+        let start_sp = start_spin.clone();
+        stop_spin.connect_value_changed(move |sp| {
+            if guard.get() {
+                return;
+            }
+            let stop_v = (sp.value().round() as u32).clamp(50, 95);
+            let max_s = (stop_v.saturating_sub(1).max(20)) as f64;
+            guard.set(true);
+            start_sp.set_range(20.0, max_s);
+            if start_sp.value() > max_s {
+                start_sp.set_value(max_s);
+            }
+            guard.set(false);
+            sched();
+        });
     }
     {
-        let f = send_bat_cfg.clone();
+        let sched = schedule_bat_cfg.clone();
         let guard = syncing_battery.clone();
         let stop_sp = stop_spin.clone();
         start_spin.connect_value_changed(move |sp| {
             if guard.get() {
                 return;
             }
-            let max_s = (stop_sp.value() - 1.0).max(20.0);
+            let max_s = ((stop_sp.value().round() as u32).clamp(50, 95))
+                .saturating_sub(1)
+                .max(20) as f64;
             if sp.value() > max_s {
                 guard.set(true);
                 sp.set_value(max_s);
                 guard.set(false);
             }
-            f();
+            sched();
         });
     }
     {
         let f = send_bat_cfg.clone();
-        off_hold_row.connect_active_notify(move |_| f());
+        let timer = bat_debounce_timer.clone();
+        off_hold_row.connect_active_notify(move |_| {
+            if let Some(id) = timer.borrow_mut().take() {
+                id.remove();
+            }
+            f();
+        });
     }
     {
         let guard = syncing_battery.clone();
         let ui = update_bat_ui.clone();
+        let apply_after = apply_bat_state.clone();
         bypass_row.connect_active_notify(move |r| {
             if guard.get() {
                 return;
             }
             ui();
-            crate::daemon_client::set_battery_bypass_sync(r.is_active());
+            let active = r.is_active();
+            let apply_done = apply_after.clone();
+            glib::spawn_future_local(async move {
+                if crate::daemon_client::set_battery_bypass_async(active)
+                    .await
+                    .is_ok()
+                {
+                    if let Ok(state_json) =
+                        crate::daemon_client::get_battery_limit_state_async().await
+                    {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&state_json) {
+                            apply_done(&val);
+                        }
+                    }
+                }
+            });
         });
     }
     {
-        let guard = syncing_battery.clone();
-        let bat_sw = battery_row.clone();
-        let stop_sp = stop_spin.clone();
-        let start_sp = start_spin.clone();
-        let hold_sw = off_hold_row.clone();
-        let byp_sw = bypass_row.clone();
-        let stop_r = stop_row.clone();
-        let start_r = start_row.clone();
-        let hold_r = off_hold_row.clone();
-        let hold_ok = off_hold_supported.clone();
-        let byp_r = bypass_row.clone();
-        let badge = bat_status_badge.clone();
+        let apply_init = apply_bat_state.clone();
         glib::spawn_future_local(async move {
             if let Ok(state_json) = crate::daemon_client::get_battery_limit_state_async().await {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&state_json) {
-                    let supported = val
-                        .get("supported")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let enabled = val
-                        .get("enabled")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let stop = val.get("stop").and_then(|v| v.as_f64()).unwrap_or(80.0);
-                    let start = val.get("start").and_then(|v| v.as_f64()).unwrap_or(75.0);
-                    let off_hold = val
-                        .get("off_hold")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    let bypass = val.get("bypass").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let off_hold_supported = val
-                        .get("off_hold_supported")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    let lim_state = val
-                        .get("limiter_state")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("off");
-                    let backend = val
-                        .get("backend")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("none");
-
-                    guard.set(true);
-                    bat_sw.set_active(enabled);
-                    stop_sp.set_value(stop.clamp(50.0, 95.0));
-                    start_sp.set_value(start.clamp(20.0, 90.0));
-                    hold_sw.set_active(off_hold);
-                    byp_sw.set_active(bypass);
-                    guard.set(false);
-
-                    let native_only = backend == "native_threshold";
-                    stop_r.set_sensitive(enabled);
-                    start_r.set_sensitive(enabled && !native_only);
-                    hold_ok.set(off_hold_supported);
-                    if !off_hold_supported {
-                        hold_r.set_subtitle(i18n::t("battery_limit_off_hold_unsupported"));
-                    }
-                    hold_r.set_sensitive(enabled && !native_only && off_hold_supported);
-                    byp_r.set_sensitive(enabled);
-
-                    if !supported {
-                        badge.set_label(i18n::t("battery_limit_status_unsupported"));
-                        badge.set_css_classes(&["badge-warn"]);
-                    } else if !enabled {
-                        badge.set_label(i18n::t("battery_limit_status_off"));
-                        badge.set_css_classes(&["badge-neutral"]);
-                    } else if bypass {
-                        badge.set_label(i18n::t("battery_limit_status_bypassed"));
-                        badge.set_css_classes(&["badge-accent"]);
-                    } else if lim_state == "charging" {
-                        badge.set_label(i18n::t("battery_limit_status_charging"));
-                        badge.set_css_classes(&["badge-accent"]);
-                    } else {
-                        badge.set_label(i18n::t("battery_limit_status_limiting"));
-                        badge.set_css_classes(&["badge-ok"]);
-                    }
+                    apply_init(&val);
                 }
             }
+        });
+
+        let weak_group = bat_group.downgrade();
+        let timer_ref = bat_debounce_timer.clone();
+        let apply_poll = apply_bat_state.clone();
+        glib::timeout_add_local(std::time::Duration::from_secs(10), move || {
+            if weak_group.upgrade().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            if timer_ref.borrow().is_some() {
+                return glib::ControlFlow::Continue;
+            }
+            let apply_done = apply_poll.clone();
+            let timer_inner = timer_ref.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(state_json) = crate::daemon_client::get_battery_limit_state_async().await
+                {
+                    if timer_inner.borrow().is_none() {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&state_json) {
+                            apply_done(&val);
+                        }
+                    }
+                }
+            });
+            glib::ControlFlow::Continue
         });
     }
 

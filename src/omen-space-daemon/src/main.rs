@@ -36,9 +36,81 @@ mod wmi_diagnostics;
 #[cfg(test)]
 mod tests;
 
-use log::info;
+use futures::StreamExt;
+use log::{info, warn};
 use std::error::Error;
 use zbus::connection::Builder;
+
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+trait Login1Manager {
+    fn inhibit(
+        &self,
+        what: &str,
+        who: &str,
+        why: &str,
+        mode: &str,
+    ) -> zbus::Result<zbus::zvariant::OwnedFd>;
+
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+}
+
+async fn acquire_sleep_inhibitor(
+    proxy: &Login1ManagerProxy<'_>,
+) -> Option<zbus::zvariant::OwnedFd> {
+    match proxy
+        .inhibit(
+            "sleep",
+            "omen-space-daemon",
+            "Apply battery charge limit before sleep",
+            "delay",
+        )
+        .await
+    {
+        Ok(fd) => Some(fd),
+        Err(e) => {
+            warn!("BatteryLimiter: could not acquire logind sleep delay inhibitor: {e}");
+            None
+        }
+    }
+}
+
+fn spawn_sleep_monitor(platform_service: platform::PlatformService) {
+    tokio::spawn(async move {
+        let Ok(conn) = zbus::Connection::system().await else {
+            warn!("BatteryLimiter: system bus unavailable for logind sleep monitor");
+            return;
+        };
+        let Ok(proxy) = Login1ManagerProxy::new(&conn).await else {
+            warn!("BatteryLimiter: org.freedesktop.login1.Manager proxy unavailable");
+            return;
+        };
+        let Ok(mut stream) = proxy.receive_prepare_for_sleep().await else {
+            warn!("BatteryLimiter: failed to subscribe to PrepareForSleep");
+            return;
+        };
+
+        let mut lock_fd = acquire_sleep_inhibitor(&proxy).await;
+        while let Some(sig) = stream.next().await {
+            let Ok(args) = sig.args() else {
+                continue;
+            };
+            if args.start {
+                info!("PrepareForSleep(true) — applying battery off-state charge policy...");
+                platform_service.prepare_for_sleep().await;
+                drop(lock_fd.take());
+            } else {
+                info!("PrepareForSleep(false) — reconciling battery charge limiter after wake...");
+                lock_fd = acquire_sleep_inhibitor(&proxy).await;
+                platform_service.resume_from_sleep().await;
+            }
+        }
+    });
+}
 
 #[allow(clippy::too_many_arguments)]
 fn attach_services<'a>(
@@ -81,12 +153,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(netgames::run_helper().await);
     }
 
-    // Only the hotkey monitor is promoted to info: its "Detected Hotkey" line is the
-    // first thing to check when Shift+F2 / the Omen key does nothing. Everything else
-    // keeps the quiet default; RUST_LOG still overrides this.
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("warn,omen_space_daemon::hotkey_monitor=info"),
-    )
+    // Promote hotkey and battery limiter transitions to info; RUST_LOG still overrides this.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        "warn,omen_space_daemon::hotkey_monitor=info,omen_space_daemon::battery_limit=info",
+    ))
     .init();
     info!("Starting omen-space-daemon v{}", env!("CARGO_PKG_VERSION"));
 
@@ -183,6 +253,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Start zero-overhead hotkey monitor
     hotkey_monitor::HotkeyMonitor::start(_conn.clone());
+
+    // Monitor systemd-logind PrepareForSleep so off-state hold & wake reconciliation work across suspend
+    spawn_sleep_monitor(platform_service.clone());
 
     info!("omen-space-daemon successfully registered all microservices & WMI diagnostic engines on D-Bus.");
 

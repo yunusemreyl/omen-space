@@ -102,6 +102,15 @@ pub struct BatteryReading {
     pub capacity: u8,
     pub on_ac: bool,
     pub is_full: bool,
+    pub is_charging: bool,
+}
+
+fn fw_is_inhibited(mode: &str) -> bool {
+    matches!(mode, "inhibit" | "inhibit_variant")
+}
+
+fn fw_is_blocking(mode: &str) -> bool {
+    matches!(mode, "inhibit" | "inhibit_variant" | "hold")
 }
 
 pub trait ChargeModeWriter {
@@ -203,6 +212,7 @@ pub fn read_sysfs_battery_reading() -> Option<BatteryReading> {
         capacity: bat.charge_pct,
         on_ac: bat.ac_online,
         is_full: bat.status == omen_types::BatteryStatus::Full,
+        is_charging: bat.status == omen_types::BatteryStatus::Charging,
     })
 }
 
@@ -229,6 +239,8 @@ pub struct HysteresisLimiter {
     pub state: LimiterState,
     last_written_mode: Option<ChargeMode>,
     failing: bool,
+    was_on_ac: Option<bool>,
+    force_reconcile: bool,
     /// Whether to attempt `hold` on shutdown (false when known unsupported).
     pub hold_supported: bool,
     /// Set by `on_shutdown` when the firmware refused `hold` but accepted the
@@ -248,6 +260,8 @@ impl HysteresisLimiter {
             state: LimiterState::Starting,
             last_written_mode: None,
             failing: false,
+            was_on_ac: None,
+            force_reconcile: false,
             hold_supported: true,
             hold_rejected: false,
         }
@@ -285,20 +299,41 @@ impl HysteresisLimiter {
         }
     }
 
-    /// Force fresh evaluation on the next tick (called when user updates stop/start/enabled).
+    /// Force fresh mode reconciliation on the next tick (called when user updates stop/start/enabled).
+    /// Preserves `Charging` vs `Limiting` so adjusting `stop` or `off_hold` mid-charge does not
+    /// abort an active charge cycle unless a threshold is now crossed.
     pub fn reset_for_reconfigure(&mut self) {
-        if self.state != LimiterState::Disabled {
-            self.state = LimiterState::Starting;
-        }
+        self.last_written_mode = None;
+        self.force_reconcile = true;
     }
 
-    /// Evaluates one poll cycle against `reading` and `cfg`.
+    /// Mark firmware state stale after system resume so the next tick re-asserts the expected mode.
+    pub fn on_resume(&mut self) {
+        self.last_written_mode = None;
+        self.force_reconcile = true;
+    }
+
+    /// Evaluates one poll cycle against `reading` and `cfg` with firmware drift checks enabled.
     /// Returns `true` if `cfg.bypass` was automatically cleared after reaching full charge.
+    #[cfg(test)]
     pub fn tick(
         &mut self,
         reading: BatteryReading,
         cfg: &mut BatteryLimitConfig,
         writer: &mut impl ChargeModeWriter,
+    ) -> bool {
+        self.tick_with_options(reading, cfg, writer, true)
+    }
+
+    /// Evaluates one poll cycle against `reading` and `cfg`.
+    /// When `check_fw_drift` is true, reads back `writer.read_mode()` to detect silent EC resets.
+    /// Returns `true` if `cfg.bypass` was automatically cleared after reaching full charge.
+    pub fn tick_with_options(
+        &mut self,
+        reading: BatteryReading,
+        cfg: &mut BatteryLimitConfig,
+        writer: &mut impl ChargeModeWriter,
+        check_fw_drift: bool,
     ) -> bool {
         let mut cleared_bypass = false;
         let sanitized = cfg.sanitized();
@@ -306,10 +341,12 @@ impl HysteresisLimiter {
 
         if !cfg.enabled {
             if (self.state != LimiterState::Disabled
-                || self.last_written_mode != Some(ChargeMode::Auto))
+                || self.last_written_mode != Some(ChargeMode::Auto)
+                || self.force_reconcile)
                 && self.write_mode(writer, ChargeMode::Auto, "disable", reading.capacity)
             {
                 self.state = LimiterState::Disabled;
+                self.force_reconcile = false;
             }
             return false;
         }
@@ -320,19 +357,35 @@ impl HysteresisLimiter {
             cleared_bypass = true;
         }
 
-        // Do not alter EC charge flags while unplugged on battery power.
+        // Do not alter EC charge flags while unplugged on battery power, but remember that
+        // AC disconnected so replugging immediately reconciles the firmware mode.
         if !reading.on_ac {
+            self.was_on_ac = Some(false);
+            self.force_reconcile = true;
             if self.state == LimiterState::Disabled {
                 self.state = LimiterState::Starting;
             }
             return cleared_bypass;
         }
 
+        if self.was_on_ac == Some(false) {
+            self.force_reconcile = true;
+            self.last_written_mode = None;
+        }
+        self.was_on_ac = Some(true);
+
         if cfg.bypass {
             if self.state == LimiterState::Bypassed {
-                self.write_mode(writer, ChargeMode::Auto, "bypass_keep", reading.capacity);
+                let fw_blocked =
+                    check_fw_drift && writer.read_mode().as_deref().is_some_and(fw_is_blocking);
+                if (self.force_reconcile || fw_blocked)
+                    && self.write_mode(writer, ChargeMode::Auto, "bypass_keep", reading.capacity)
+                {
+                    self.force_reconcile = false;
+                }
             } else if self.write_mode(writer, ChargeMode::Auto, "bypass", reading.capacity) {
                 self.state = LimiterState::Bypassed;
+                self.force_reconcile = false;
             }
             return cleared_bypass;
         }
@@ -348,6 +401,7 @@ impl HysteresisLimiter {
             };
             if self.write_mode(writer, target_mode, reason, reading.capacity) {
                 self.state = next_state;
+                self.force_reconcile = false;
             }
             return cleared_bypass;
         }
@@ -362,9 +416,24 @@ impl HysteresisLimiter {
                         reading.capacity,
                     ) {
                         self.state = LimiterState::Limiting;
+                        self.force_reconcile = false;
                     }
-                } else if reading.capacity <= cfg.start_pct {
-                    self.write_mode(writer, ChargeMode::Auto, "reassert_auto", reading.capacity);
+                } else {
+                    let fw_blocked =
+                        check_fw_drift && writer.read_mode().as_deref().is_some_and(fw_is_blocking);
+                    if self.force_reconcile || fw_blocked {
+                        if fw_blocked {
+                            self.last_written_mode = None;
+                        }
+                        if self.write_mode(
+                            writer,
+                            ChargeMode::Auto,
+                            "reassert_auto",
+                            reading.capacity,
+                        ) {
+                            self.force_reconcile = false;
+                        }
+                    }
                 }
             }
             LimiterState::Limiting => {
@@ -372,14 +441,24 @@ impl HysteresisLimiter {
                     if self.write_mode(writer, ChargeMode::Auto, "resume_charge", reading.capacity)
                     {
                         self.state = LimiterState::Charging;
+                        self.force_reconcile = false;
                     }
-                } else if reading.capacity >= cfg.stop_pct {
-                    self.write_mode(
-                        writer,
-                        ChargeMode::Inhibit,
-                        "reassert_inhibit",
-                        reading.capacity,
-                    );
+                } else {
+                    let fw_drifted = check_fw_drift
+                        && !writer.read_mode().as_deref().is_some_and(fw_is_inhibited);
+                    if self.force_reconcile || reading.is_charging || fw_drifted {
+                        if reading.is_charging || fw_drifted {
+                            self.last_written_mode = None;
+                        }
+                        if self.write_mode(
+                            writer,
+                            ChargeMode::Inhibit,
+                            "reassert_inhibit",
+                            reading.capacity,
+                        ) {
+                            self.force_reconcile = false;
+                        }
+                    }
                 }
             }
             LimiterState::Disabled | LimiterState::Starting | LimiterState::Bypassed => {}
@@ -489,6 +568,15 @@ mod tests {
         }
     }
 
+    fn reading(capacity: u8, on_ac: bool, is_full: bool) -> BatteryReading {
+        BatteryReading {
+            capacity,
+            on_ac,
+            is_full,
+            is_charging: false,
+        }
+    }
+
     #[test]
     fn hysteresis_band_transitions_and_deadband() {
         let mut lim = HysteresisLimiter::new();
@@ -496,65 +584,25 @@ mod tests {
         let mut c = cfg(80, 75);
 
         // Starting below start_pct enables charging (`Auto`).
-        lim.tick(
-            BatteryReading {
-                capacity: 60,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(60, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Charging);
         assert_eq!(fw.calls.last().copied(), Some(ChargeMode::Auto));
 
         // At 78% inside deadband while Charging: stays Charging.
-        lim.tick(
-            BatteryReading {
-                capacity: 78,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(78, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Charging);
 
         // Reaching stop_pct (80%) switches to Limiting (`Inhibit`).
-        lim.tick(
-            BatteryReading {
-                capacity: 80,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Limiting);
         assert_eq!(fw.calls.last().copied(), Some(ChargeMode::Inhibit));
 
         // Dropping to 77% inside deadband stays Limiting.
-        lim.tick(
-            BatteryReading {
-                capacity: 77,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(77, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Limiting);
 
         // Dropping to start_pct (75%) resumes Charging (`Auto`).
-        lim.tick(
-            BatteryReading {
-                capacity: 75,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(75, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Charging);
         assert_eq!(fw.calls.last().copied(), Some(ChargeMode::Auto));
     }
@@ -565,27 +613,11 @@ mod tests {
         let mut fw = FakeWriter::new();
         let mut c = cfg(80, 75);
 
-        lim.tick(
-            BatteryReading {
-                capacity: 82,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(82, true, false), &mut c, &mut fw);
         assert_eq!(fw.calls.len(), 1);
 
         // Running on battery should not emit WMI writes even below start_pct.
-        lim.tick(
-            BatteryReading {
-                capacity: 50,
-                on_ac: false,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(50, false, false), &mut c, &mut fw);
         assert_eq!(fw.calls.len(), 1);
         assert_eq!(lim.state, LimiterState::Limiting);
     }
@@ -596,40 +628,16 @@ mod tests {
         let mut fw = FakeWriter::new();
         let mut c = cfg(80, 75);
 
-        lim.tick(
-            BatteryReading {
-                capacity: 80,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Limiting);
 
         c.bypass = true;
-        assert!(!lim.tick(
-            BatteryReading {
-                capacity: 85,
-                on_ac: true,
-                is_full: false
-            },
-            &mut c,
-            &mut fw
-        ));
+        assert!(!lim.tick(reading(85, true, false), &mut c, &mut fw));
         assert_eq!(lim.state, LimiterState::Bypassed);
         assert_eq!(fw.calls.last().copied(), Some(ChargeMode::Auto));
 
         // Reaching full charge automatically clears one-shot bypass and resumes limiting.
-        let cleared = lim.tick(
-            BatteryReading {
-                capacity: 100,
-                on_ac: true,
-                is_full: true,
-            },
-            &mut c,
-            &mut fw,
-        );
+        let cleared = lim.tick(reading(100, true, true), &mut c, &mut fw);
         assert!(cleared);
         assert!(!c.bypass);
         assert_eq!(lim.state, LimiterState::Limiting);
@@ -642,38 +650,14 @@ mod tests {
         let mut fw = FakeWriter::new();
         let mut c = cfg(80, 75);
 
-        lim.tick(
-            BatteryReading {
-                capacity: 70,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(70, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Charging);
 
         fw.fail_next = true;
-        lim.tick(
-            BatteryReading {
-                capacity: 80,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Charging);
 
-        lim.tick(
-            BatteryReading {
-                capacity: 80,
-                on_ac: true,
-                is_full: false,
-            },
-            &mut c,
-            &mut fw,
-        );
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
         assert_eq!(lim.state, LimiterState::Limiting);
         assert_eq!(fw.calls.last().copied(), Some(ChargeMode::Inhibit));
     }
@@ -684,18 +668,10 @@ mod tests {
         let mut fw = FakeWriter::new();
         let mut c = cfg(80, 75);
 
-        let high = Some(BatteryReading {
-            capacity: 79,
-            on_ac: false,
-            is_full: false,
-        });
+        let high = Some(reading(79, false, false));
         assert_eq!(lim.on_shutdown(high, &c, &mut fw), Some(ChargeMode::Hold));
 
-        let low = Some(BatteryReading {
-            capacity: 40,
-            on_ac: false,
-            is_full: false,
-        });
+        let low = Some(reading(40, false, false));
         assert_eq!(lim.on_shutdown(low, &c, &mut fw), Some(ChargeMode::Auto));
 
         c.off_hold = false;
@@ -709,11 +685,7 @@ mod tests {
         fw.current = "inhibit".to_string();
         fw.reject_hold = true;
         let c = cfg(80, 75);
-        let high = Some(BatteryReading {
-            capacity: 95,
-            on_ac: true,
-            is_full: false,
-        });
+        let high = Some(reading(95, true, false));
 
         assert_eq!(lim.on_shutdown(high, &c, &mut fw), Some(ChargeMode::Auto));
         assert!(lim.hold_rejected);
@@ -727,11 +699,7 @@ mod tests {
         let mut fw = FakeWriter::new();
         fw.reject_hold = true;
         let c = cfg(80, 75);
-        let high = Some(BatteryReading {
-            capacity: 95,
-            on_ac: true,
-            is_full: false,
-        });
+        let high = Some(reading(95, true, false));
 
         assert_eq!(lim.on_shutdown(high, &c, &mut fw), Some(ChargeMode::Auto));
         assert!(!lim.hold_rejected);
@@ -744,15 +712,123 @@ mod tests {
         let mut fw = FakeWriter::new();
         fw.fail_all = true; // e.g. sysfs node gone: not evidence about `hold`
         let c = cfg(80, 75);
-        let high = Some(BatteryReading {
-            capacity: 95,
-            on_ac: true,
-            is_full: false,
-        });
+        let high = Some(reading(95, true, false));
 
         assert_eq!(lim.on_shutdown(high, &c, &mut fw), None);
         assert!(!lim.hold_rejected);
         assert!(fw.calls.is_empty());
+    }
+
+    #[test]
+    fn ac_replug_inside_deadband_immediately_reasserts_inhibit() {
+        let mut lim = HysteresisLimiter::new();
+        let mut fw = FakeWriter::new();
+        let mut c = cfg(80, 60);
+
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.calls, vec![ChargeMode::Inhibit]);
+
+        // Unplug on battery at 70%, EC resets mode to "auto".
+        lim.tick(reading(70, false, false), &mut c, &mut fw);
+        fw.current = "auto".to_string();
+        assert_eq!(fw.calls.len(), 1);
+
+        // Replug AC at 70% inside deadband (60..80): even with check_fw_drift=false,
+        // AC attach must force immediate reconciliation back to Inhibit.
+        lim.tick_with_options(reading(70, true, false), &mut c, &mut fw, false);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.calls, vec![ChargeMode::Inhibit, ChargeMode::Inhibit]);
+    }
+
+    #[test]
+    fn silent_firmware_drift_and_is_charging_inside_deadband_reasserts_inhibit() {
+        let mut lim = HysteresisLimiter::new();
+        let mut fw = FakeWriter::new();
+        let mut c = cfg(80, 60);
+
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.calls.len(), 1);
+
+        // Steady-state tick when firmware still reports "inhibit" does not spam writes.
+        lim.tick(reading(72, true, false), &mut c, &mut fw);
+        assert_eq!(fw.calls.len(), 1);
+
+        // Firmware silently drifted to "auto" -> check_fw_drift=true catches it.
+        fw.current = "auto".to_string();
+        lim.tick(reading(72, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.calls.len(), 2);
+        assert_eq!(fw.current, "inhibit");
+
+        // Battery reports Charging inside deadband even on a fast tick (check_fw_drift=false) -> reasserts Inhibit.
+        let mut chg = reading(71, true, false);
+        chg.is_charging = true;
+        lim.tick_with_options(chg, &mut c, &mut fw, false);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.calls.len(), 3);
+    }
+
+    #[test]
+    fn on_resume_reconciles_state_without_collapsing_charging() {
+        let mut lim = HysteresisLimiter::new();
+        let mut fw = FakeWriter::new();
+        let mut c = cfg(80, 60);
+
+        // Enter Charging at 60%, climb to 70% (still Charging).
+        lim.tick(reading(60, true, false), &mut c, &mut fw);
+        lim.tick(reading(70, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Charging);
+
+        // Simulate sleep/resume where firmware ended up in "hold".
+        fw.current = "hold".to_string();
+        lim.on_resume();
+        lim.tick_with_options(reading(70, true, false), &mut c, &mut fw, false);
+        assert_eq!(lim.state, LimiterState::Charging);
+        assert_eq!(fw.current, "auto");
+
+        // Now test Limiting resume.
+        lim.tick(reading(80, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        fw.current = "auto".to_string();
+        lim.on_resume();
+        lim.tick_with_options(reading(74, true, false), &mut c, &mut fw, false);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.current, "inhibit");
+    }
+
+    #[test]
+    fn reconfigure_preserves_active_charging_until_threshold_crossed() {
+        let mut lim = HysteresisLimiter::new();
+        let mut fw = FakeWriter::new();
+        let mut c = cfg(80, 60);
+
+        lim.tick(reading(60, true, false), &mut c, &mut fw);
+        lim.tick(reading(70, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Charging);
+
+        // Raising stop from 80 -> 85 should keep Charging active at 70%.
+        c.stop_pct = 85;
+        lim.reset_for_reconfigure();
+        lim.tick(reading(70, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Charging);
+        assert_eq!(fw.current, "auto");
+
+        // Lowering stop from 85 -> 70 (<= cap) should immediately switch to Limiting.
+        c.stop_pct = 70;
+        lim.reset_for_reconfigure();
+        lim.tick(reading(70, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Limiting);
+        assert_eq!(fw.current, "inhibit");
+
+        // Raising stop to 80 and start to 72 (>= cap 70) should immediately resume Charging.
+        c.stop_pct = 80;
+        c.start_pct = 72;
+        lim.reset_for_reconfigure();
+        lim.tick(reading(70, true, false), &mut c, &mut fw);
+        assert_eq!(lim.state, LimiterState::Charging);
+        assert_eq!(fw.current, "auto");
     }
 
     #[test]
