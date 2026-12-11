@@ -598,32 +598,41 @@ impl GameAutomationService {
         let profiles: Vec<AppProfile> = map.values().cloned().collect();
         serde_json::to_string(&profiles).unwrap_or_default()
     }
-
     pub async fn add_profile(
         &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         process_name: String,
         power_profile: String,
         fan_mode: String,
-    ) -> String {
-        let mut map = self.game_profiles.lock().await;
-        let proc_lower = process_name.to_lowercase();
-        map.insert(
-            proc_lower.clone(),
-            AppProfile {
-                process_name: proc_lower,
-                power_profile,
-                fan_mode,
-            },
-        );
-        Self::save_profiles(&map);
-        "OK".to_string()
-    }
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change app profiles",
+        )
+        .await?;
 
-    pub async fn remove_profile(&self, process_name: String) -> String {
-        let mut map = self.game_profiles.lock().await;
-        map.remove(&process_name.to_lowercase());
-        Self::save_profiles(&map);
-        "OK".to_string()
+        Ok(self
+            .add_profile_inner(process_name, power_profile, fan_mode)
+            .await)
+    }
+    pub async fn remove_profile(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        process_name: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change app profiles",
+        )
+        .await?;
+
+        Ok(self.remove_profile_inner(process_name).await)
     }
 
     /// GameMode trigger settings plus live state, as JSON (#410).
@@ -648,6 +657,58 @@ impl GameAutomationService {
     /// Configure the GameMode trigger. `power_profile`: performance | balanced |
     /// power-saver (eco); `fan_mode`: auto | max | custom.
     pub async fn set_game_mode_trigger(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+        power_profile: String,
+        fan_mode: String,
+        allow_on_battery: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change app profiles",
+        )
+        .await?;
+        self.set_game_mode_trigger_inner(enabled, power_profile, fan_mode, allow_on_battery)
+            .await
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl GameAutomationService {
+    pub(crate) async fn add_profile_inner(
+        &self,
+        process_name: String,
+        power_profile: String,
+        fan_mode: String,
+    ) -> String {
+        let mut map = self.game_profiles.lock().await;
+        let proc_lower = process_name.to_lowercase();
+        map.insert(
+            proc_lower.clone(),
+            AppProfile {
+                process_name: proc_lower,
+                power_profile,
+                fan_mode,
+            },
+        );
+        Self::save_profiles(&map);
+        "OK".to_string()
+    }
+
+    pub(crate) async fn remove_profile_inner(&self, process_name: String) -> String {
+        let mut map = self.game_profiles.lock().await;
+        map.remove(&process_name.to_lowercase());
+        Self::save_profiles(&map);
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_game_mode_trigger_inner(
         &self,
         enabled: bool,
         power_profile: String,

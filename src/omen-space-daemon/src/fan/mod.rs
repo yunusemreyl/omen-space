@@ -721,8 +721,124 @@ impl FanService {
         let state = self.state.lock().await;
         state.mode.clone()
     }
+    async fn set_fan_mode(
+        &mut self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        mode: &str,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change the fan mode",
+        )
+        .await?;
 
-    async fn set_fan_mode(&mut self, mode: &str) -> String {
+        Ok(self.set_fan_mode_inner(mode).await)
+    }
+    async fn set_fan_target(
+        &mut self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        fan_num: u32,
+        rpm: u32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change the fan speed",
+        )
+        .await?;
+
+        Ok(self.set_fan_target_inner(fan_num, rpm).await)
+    }
+    async fn save_custom_gpu_curve(
+        &mut self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        curve_json: &str,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change fan curves",
+        )
+        .await?;
+
+        Ok(self.save_custom_gpu_curve_inner(curve_json).await)
+    }
+    async fn save_custom_curve(
+        &mut self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        curve_json: &str,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change fan curves",
+        )
+        .await?;
+
+        Ok(self.save_custom_curve_inner(curve_json).await)
+    }
+    async fn set_thermal_protection(
+        &mut self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change thermal protection",
+        )
+        .await?;
+
+        Ok(self.set_thermal_protection_inner(enabled).await)
+    }
+
+    async fn ping(&self) -> String {
+        "pong".to_string()
+    }
+
+    #[zbus(signal)]
+    pub async fn thermal_protection_alert(
+        ctxt: &zbus::object_server::SignalEmitter<'_>,
+        active: bool,
+    ) -> zbus::Result<()>;
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl FanService {
+    pub(crate) async fn set_thermal_protection_inner(&mut self, enabled: bool) -> String {
+        let signal_ctx = {
+            let mut state = self.state.lock().await;
+            Self::apply_thermal_protection_toggle(&mut state, enabled).await
+        };
+        if let Some(ctx) = signal_ctx {
+            let _ = Self::thermal_protection_alert(&ctx, false).await;
+        }
+
+        let mut config = crate::config::ConfigManager::new().load().await;
+        config.thermal_protection_enabled = enabled;
+        crate::config::ConfigManager::new().save(&config).await;
+
+        info!(
+            "Thermal protection {}",
+            if enabled { "enabled" } else { "disabled" }
+        );
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_fan_mode_inner(&mut self, mode: &str) -> String {
         let (mode_to_save, custom_curve_json, success) = {
             let mut state = self.state.lock().await;
             state.thermal_protection_active = false;
@@ -753,7 +869,7 @@ impl FanService {
         }
     }
 
-    async fn set_fan_target(&mut self, fan_num: u32, rpm: u32) -> String {
+    pub(crate) async fn set_fan_target_inner(&mut self, fan_num: u32, rpm: u32) -> String {
         let mut state = self.state.lock().await;
         let res = Self::set_fan_target_internal(&mut state, fan_num, rpm).await;
         if res == "true" {
@@ -763,7 +879,7 @@ impl FanService {
         }
     }
 
-    async fn save_custom_gpu_curve(&mut self, curve_json: &str) -> String {
+    pub(crate) async fn save_custom_gpu_curve_inner(&mut self, curve_json: &str) -> String {
         if !curve_json.is_empty() && serde_json::from_str::<Vec<CurvePoint>>(curve_json).is_err() {
             return "FAIL".to_string();
         }
@@ -780,7 +896,7 @@ impl FanService {
         "OK".to_string()
     }
 
-    async fn save_custom_curve(&mut self, curve_json: &str) -> String {
+    pub(crate) async fn save_custom_curve_inner(&mut self, curve_json: &str) -> String {
         let (mode_to_save, custom_curve_json, success) = {
             let mut state = self.state.lock().await;
             info!("SaveCustomCurve called with: {}", curve_json);
@@ -815,36 +931,6 @@ impl FanService {
             "FAIL".to_string()
         }
     }
-
-    async fn set_thermal_protection(&mut self, enabled: bool) -> String {
-        let signal_ctx = {
-            let mut state = self.state.lock().await;
-            Self::apply_thermal_protection_toggle(&mut state, enabled).await
-        };
-        if let Some(ctx) = signal_ctx {
-            let _ = Self::thermal_protection_alert(&ctx, false).await;
-        }
-
-        let mut config = crate::config::ConfigManager::new().load().await;
-        config.thermal_protection_enabled = enabled;
-        crate::config::ConfigManager::new().save(&config).await;
-
-        info!(
-            "Thermal protection {}",
-            if enabled { "enabled" } else { "disabled" }
-        );
-        "OK".to_string()
-    }
-
-    async fn ping(&self) -> String {
-        "pong".to_string()
-    }
-
-    #[zbus(signal)]
-    pub async fn thermal_protection_alert(
-        ctxt: &zbus::object_server::SignalEmitter<'_>,
-        active: bool,
-    ) -> zbus::Result<()>;
 }
 
 #[cfg(test)]

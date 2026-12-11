@@ -428,6 +428,32 @@ impl SettingsService {
     /// rejected with `InvalidArgs` before anything is changed.
     async fn import_settings(
         &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        bundle: String,
+        include_tuning: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "import settings",
+        )
+        .await?;
+        self.import_settings_inner(bundle, include_tuning).await
+    }
+
+    async fn ping(&self) -> String {
+        "pong".to_string()
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl SettingsService {
+    pub(crate) async fn import_settings_inner(
+        &self,
         bundle: String,
         include_tuning: bool,
     ) -> zbus::fdo::Result<String> {
@@ -504,10 +530,6 @@ impl SettingsService {
             },
         })
         .to_string())
-    }
-
-    async fn ping(&self) -> String {
-        "pong".to_string()
     }
 }
 

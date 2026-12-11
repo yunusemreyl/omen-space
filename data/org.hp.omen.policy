@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  OMEN Space authorization levels (Security tab, step 2).
+  Override the defaults with a rule in /etc/polkit-1/rules.d/, e.g.:
+
+    polkit.addRule(function(action, subject) {
+        if (action.id == "org.hp.omen.sensitive" && subject.isInGroup("wheel")
+            && subject.local && subject.active)
+            return polkit.Result.YES;   // no password for wheel users
+    });
+-->
+<policyconfig>
+  <vendor>OMEN Space</vendor>
+  <vendor_url>https://github.com/yunusemreyl/omen-space</vendor_url>
+  <icon_name>omenspace</icon_name>
+
+  <action id="org.hp.omen.everyday">
+    <description>Change everyday OMEN Space settings</description>
+    <message>Authentication is required to change OMEN Space settings (performance profile, fans, lighting, battery care).</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hp.omen.sensitive">
+    <description>Change sensitive OMEN Space hardware settings</description>
+    <message>Authentication is required to change CPU voltage, power limits, thermal protection, the GPU mode, or to install OMEN Space updates.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

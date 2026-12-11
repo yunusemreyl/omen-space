@@ -882,6 +882,107 @@ impl NetworkService {
     /// not shape that direction. Returns the new status as JSON.
     async fn set_shaping(
         &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+        download_mbit: u32,
+        upload_mbit: u32,
+    ) -> fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change Network Booster settings",
+        )
+        .await?;
+        self.set_shaping_inner(enabled, download_mbit, upload_mbit)
+            .await
+    }
+
+    /// Enable / disable per-app usage & limits (step 4). Returns the status JSON.
+    async fn set_app_monitor(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change Network Booster settings",
+        )
+        .await?;
+        self.set_app_monitor_inner(enabled).await
+    }
+
+    /// JSON list of per-app usage (`omen_types::AppUsage`), busiest first.
+    async fn get_app_usage(&self) -> String {
+        let g = self.shaper.lock().await;
+        serde_json::to_string(&g.app_usage).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Set an app's caps in kbit/s (0 = none; both 0 removes the entry).
+    async fn set_app_limit(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        app: String,
+        download_kbit: u32,
+        upload_kbit: u32,
+    ) -> fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change Network Booster settings",
+        )
+        .await?;
+        self.set_app_limit_inner(app, download_kbit, upload_kbit)
+            .await
+    }
+
+    /// Enable / disable Dual Force (step 5). Returns the status JSON.
+    async fn set_dual_force(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change Network Booster settings",
+        )
+        .await?;
+        self.set_dual_force_inner(enabled).await
+    }
+
+    /// Enable / disable game traffic priority (step 3). Returns the status JSON.
+    async fn set_game_priority(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change Network Booster settings",
+        )
+        .await?;
+        self.set_game_priority_inner(enabled).await
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl NetworkService {
+    pub(crate) async fn set_shaping_inner(
+        &self,
         enabled: bool,
         download_mbit: u32,
         upload_mbit: u32,
@@ -910,8 +1011,7 @@ impl NetworkService {
         Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
     }
 
-    /// Enable / disable per-app usage & limits (step 4). Returns the status JSON.
-    async fn set_app_monitor(&self, enabled: bool) -> fdo::Result<String> {
+    pub(crate) async fn set_app_monitor_inner(&self, enabled: bool) -> fdo::Result<String> {
         let mut g = self.shaper.lock().await;
         let mut cfg = g.config.clone();
         cfg.app_monitor = enabled;
@@ -924,14 +1024,7 @@ impl NetworkService {
         Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
     }
 
-    /// JSON list of per-app usage (`omen_types::AppUsage`), busiest first.
-    async fn get_app_usage(&self) -> String {
-        let g = self.shaper.lock().await;
-        serde_json::to_string(&g.app_usage).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    /// Set an app's caps in kbit/s (0 = none; both 0 removes the entry).
-    async fn set_app_limit(
+    pub(crate) async fn set_app_limit_inner(
         &self,
         app: String,
         download_kbit: u32,
@@ -955,8 +1048,7 @@ impl NetworkService {
         Ok(serde_json::to_string(&g.app_usage).unwrap_or_else(|_| "[]".to_string()))
     }
 
-    /// Enable / disable Dual Force (step 5). Returns the status JSON.
-    async fn set_dual_force(&self, enabled: bool) -> fdo::Result<String> {
+    pub(crate) async fn set_dual_force_inner(&self, enabled: bool) -> fdo::Result<String> {
         let mut g = self.shaper.lock().await;
         let mut cfg = g.config.clone();
         cfg.dual_force = enabled;
@@ -970,8 +1062,7 @@ impl NetworkService {
         Ok(serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()))
     }
 
-    /// Enable / disable game traffic priority (step 3). Returns the status JSON.
-    async fn set_game_priority(&self, enabled: bool) -> fdo::Result<String> {
+    pub(crate) async fn set_game_priority_inner(&self, enabled: bool) -> fdo::Result<String> {
         let mut g = self.shaper.lock().await;
         let mut cfg = g.config.clone();
         cfg.game_priority = enabled;

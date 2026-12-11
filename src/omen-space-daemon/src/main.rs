@@ -1,4 +1,5 @@
 mod acpi_diagnostics;
+mod authz;
 mod auto_updater;
 mod battery_limit;
 mod bios_checker;
@@ -237,6 +238,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "System bus registration failed ({}), falling back to session bus...",
                 e
             );
+            authz::disable_for_session_bus();
             attach_services(
                 Builder::session()?,
                 &fan_service,

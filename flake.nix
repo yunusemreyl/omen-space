@@ -73,6 +73,8 @@
               cp data/sysusers.d/omen-space.conf $out/lib/sysusers.d/
               cp data/99-omen-space.rules $out/lib/udev/rules.d/
               cp data/org.hp.omen.conf $out/share/dbus-1/system.d/
+              mkdir -p $out/share/polkit-1/actions
+              cp data/org.hp.omen.policy $out/share/polkit-1/actions/
               cp data/org.hp.omen.service $out/share/dbus-1/system-services/
               cp data/org.hp.OmenSpace.desktop $out/share/applications/
               cp data/org.hp.OmenSpace.service $out/share/dbus-1/services/

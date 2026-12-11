@@ -16,6 +16,11 @@ use std::rc::Rc;
 /// (title, description, fix) translation keys for a check id.
 fn keys(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match id {
+        "authorization" => (
+            "sec_authorization",
+            "sec_authorization_desc",
+            "sec_authorization_fix",
+        ),
         "secure_boot" => (
             "sec_secure_boot",
             "sec_secure_boot_desc",
@@ -302,6 +307,7 @@ mod tests {
     #[test]
     fn every_daemon_check_has_translations() {
         for id in [
+            "authorization",
             "secure_boot",
             "module_signing",
             "tpm",
