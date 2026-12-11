@@ -312,6 +312,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     info!("Shutdown signal received — applying battery off-state charge policy...");
     platform_service.shutdown_battery_limiter().await;
     network_service.shutdown().await;
+    // Last: a clean shutdown keeps the undervolt for the next boot.
+    undervolt_service.mark_clean_shutdown().await;
 
     Ok(())
 }
