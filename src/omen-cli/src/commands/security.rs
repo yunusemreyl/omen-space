@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::Subcommand;
 use crossterm::style::Stylize;
-use omen_types::{HistoryEntry, SecurityLevel, SecurityProxy, SecurityStatus};
+use omen_types::{HistoryEntry, PrivacyStatus, SecurityLevel, SecurityProxy, SecurityStatus};
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum SecurityCommand {
@@ -25,6 +25,26 @@ pub enum SecurityCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Built-in camera: turn it off at the USB level (no app can use it), back
+    /// on (asks for the admin password), or show its state and who uses it
+    Camera {
+        #[arg(value_parser = ["on", "off", "status"], default_value = "status")]
+        action: String,
+    },
+}
+
+pub fn camera_text(st: &PrivacyStatus) -> String {
+    if !st.camera_present {
+        return "Camera: no built-in camera found".to_string();
+    }
+    let state = if !st.camera_enabled {
+        "off (no app can use it)".to_string()
+    } else if st.camera_users.is_empty() {
+        "on, not in use".to_string()
+    } else {
+        format!("on, in use by {}", st.camera_users.join(", "))
+    };
+    format!("Camera ({}): {state}", st.camera_name)
 }
 
 /// Local time "YYYY-MM-DD HH:MM:SS".
@@ -141,6 +161,16 @@ pub async fn handle(cmd: &SecurityCommand, conn: &zbus::Connection) -> Result<()
                 println!("Firmware updates not checked yet: run with --online.");
             }
         }
+        SecurityCommand::Camera { action } => {
+            let proxy = SecurityProxy::new(conn).await?;
+            let raw = match action.as_str() {
+                "on" => proxy.set_camera_enabled(true).await?,
+                "off" => proxy.set_camera_enabled(false).await?,
+                _ => proxy.get_privacy().await?,
+            };
+            let st: PrivacyStatus = serde_json::from_str(&raw)?;
+            println!("{}", camera_text(&st));
+        }
         SecurityCommand::History { limit, json } => {
             let proxy = SecurityProxy::new(conn).await?;
             let raw = proxy.get_history(*limit).await?;
@@ -170,6 +200,24 @@ pub async fn handle(cmd: &SecurityCommand, conn: &zbus::Connection) -> Result<()
 mod tests {
     use super::*;
     use omen_types::SecurityCheck;
+
+    #[test]
+    fn camera_lines() {
+        let mut st = PrivacyStatus {
+            camera_present: true,
+            camera_enabled: true,
+            camera_name: "HP Wide Vision HD Camera".into(),
+            camera_users: vec![],
+        };
+        assert_eq!(
+            camera_text(&st),
+            "Camera (HP Wide Vision HD Camera): on, not in use"
+        );
+        st.camera_users = vec!["zoom".into()];
+        assert!(camera_text(&st).ends_with("in use by zoom"));
+        st.camera_enabled = false;
+        assert!(camera_text(&st).contains("off"));
+    }
 
     #[test]
     fn history_lines() {

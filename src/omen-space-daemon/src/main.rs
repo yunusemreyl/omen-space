@@ -26,6 +26,7 @@ mod notifier;
 mod platform;
 mod power;
 mod power_automation;
+mod privacy;
 mod rapl_baseline;
 mod rgb;
 mod ryzen;

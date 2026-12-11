@@ -17,6 +17,7 @@ mod keyboardrgb;
 mod monitoring;
 mod mux;
 mod performance_control;
+mod privacy_ui;
 mod security;
 mod settings;
 mod settings_backup_ui;

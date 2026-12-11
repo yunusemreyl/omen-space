@@ -432,6 +432,23 @@ pub trait Security {
     async fn check_online(&self) -> zbus::Result<String>;
     /// JSON list of `HistoryEntry`, newest first (`limit` 0 = all).
     async fn get_history(&self, limit: u32) -> zbus::Result<String>;
+    /// JSON `PrivacyStatus` (step 5).
+    async fn get_privacy(&self) -> zbus::Result<String>;
+    /// Turn the built-in camera on / off at the USB level; returns
+    /// `PrivacyStatus` JSON. Turning it back on asks for the admin password.
+    async fn set_camera_enabled(&self, enabled: bool) -> zbus::Result<String>;
+}
+
+/// Camera privacy (Security tab step 5), from `Security.GetPrivacy`.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyStatus {
+    pub camera_present: bool,
+    /// false = turned off by OMEN Space (USB de-authorized).
+    pub camera_enabled: bool,
+    pub camera_name: String,
+    /// Programs that have the camera open right now.
+    pub camera_users: Vec<String>,
 }
 
 /// One change-history entry (Security tab step 3).
