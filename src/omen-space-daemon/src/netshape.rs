@@ -407,8 +407,22 @@ impl Shaper {
             .run("ip", &args(&["-j", "-4", "route", "show", "default"]))
             .map(|j| netdual::parse_default_routes(&j))
             .unwrap_or_default();
-        let pair = netdual::select_pair(&routes, &crate::sysmon::network::adapter_kind)
-            .and_then(|p| {
+        // A VPN in a routing table of its own (Proton VPN, wg-quick) doesn't
+        // show in the main table, but our rule 4403 would route around it.
+        let all_tables = self
+            .runner
+            .run(
+                "ip",
+                &args(&["-j", "-4", "route", "show", "table", "all", "default"]),
+            )
+            .map(|j| netdual::parse_default_routes(&j))
+            .unwrap_or_default();
+        let kind = crate::sysmon::network::adapter_kind;
+        let pair = match netdual::vpn_in_other_table(&all_tables, &kind) {
+            Some(e) => Err(e),
+            None => netdual::select_pair(&routes, &kind),
+        }
+        .and_then(|p| {
                 if netdual::rp_filter_mode(&p.wired.dev) == 1 {
                     Err(format!(
                         "strict reverse-path filtering (rp_filter=1) on {} would drop game replies; set it to 2 (loose)",

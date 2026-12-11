@@ -23,7 +23,10 @@
 //! out on Ethernet while the replies keep arriving on Wi-Fi.
 //!
 //! IPv4 only (IPv6 keeps the system's routing). Not applied while a VPN or any
-//! non-physical link carries the default route, when the rule priorities /
+//! non-physical link carries the default route, in the main table or in a
+//! routing table of its own (Proton VPN, `wg-quick` and NetworkManager's
+//! WireGuard put theirs in a separate table that a rule after ours looks up,
+//! so rule 4403 would send everything around the VPN), when the rule priorities /
 //! table IDs it needs are already used by something else, or when strict
 //! reverse-path filtering (`rp_filter=1`) on the Ethernet adapter would drop
 //! the game's replies (most distributions use loose mode, 2). Everything is removed
@@ -49,11 +52,46 @@ pub struct DefaultRoute {
     pub prefsrc: Option<String>,
     #[serde(default)]
     pub metric: u32,
+    /// Routing table (`None` = main), from `ip -j route show table all`.
+    #[serde(default)]
+    pub table: Option<String>,
 }
 
-/// IPv4 default routes from `ip -j -4 route show default`.
+/// IPv4 default routes from `ip -j -4 route show [table all] default`.
+/// Entries without a device (`unreachable`, `blackhole`) are skipped instead
+/// of making the whole list unreadable.
 pub fn parse_default_routes(json: &str) -> Vec<DefaultRoute> {
-    serde_json::from_str::<Vec<DefaultRoute>>(json).unwrap_or_default()
+    serde_json::from_str::<Vec<serde_json::Value>>(json)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect()
+}
+
+/// A VPN (or any non-physical link) with a default route in a routing table
+/// other than main and Dual Force's own. Proton VPN, `wg-quick` and
+/// NetworkManager's WireGuard work this way: their table is looked up by a
+/// rule with a higher priority number than ours, so with Dual Force's rules
+/// in place no traffic would ever reach the VPN. `routes` is
+/// `ip -j -4 route show table all default`.
+pub fn vpn_in_other_table(
+    routes: &[DefaultRoute],
+    kind_of: &dyn Fn(&str) -> Option<omen_types::NetKind>,
+) -> Option<String> {
+    let ours = [TABLE_GAME.to_string(), TABLE_REST.to_string()];
+    routes
+        .iter()
+        .filter(|r| {
+            matches!(r.table.as_deref(), Some(t) if t != "main" && t != "local" && !ours.iter().any(|o| o == t))
+        })
+        .find(|r| kind_of(&r.dev).is_none())
+        .map(|r| {
+            format!(
+                "a VPN or virtual link ({}) carries the default route in routing table {}; not changing routing while it's connected",
+                r.dev,
+                r.table.as_deref().unwrap_or("?")
+            )
+        })
 }
 
 /// The Ethernet and Wi-Fi routes to split between.
@@ -284,6 +322,53 @@ mod tests {
         let p = select_pair(&r, &kinds).unwrap();
         assert_eq!(p.wired.dev, "eno1");
         assert_eq!(p.wireless.prefsrc.as_deref(), Some("192.168.15.4"));
+    }
+
+    fn physical(dev: &str) -> Option<omen_types::NetKind> {
+        match dev {
+            "eno1" => Some(omen_types::NetKind::Ethernet),
+            "wlan0" => Some(omen_types::NetKind::Wifi),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn notices_a_vpn_in_a_table_of_its_own() {
+        // Proton VPN / NetworkManager WireGuard: default route in its own table,
+        // main table still shows the physical links.
+        let all = parse_default_routes(
+            r#"[{"dst":"default","gateway":"192.168.15.1","dev":"eno1","prefsrc":"192.168.15.9","metric":100},
+                {"dst":"default","gateway":"192.168.15.1","dev":"wlan0","prefsrc":"192.168.15.4","metric":600},
+                {"dst":"default","dev":"proton0","table":"1886350457","protocol":"static","scope":"link"}]"#,
+        );
+        let e = vpn_in_other_table(&all, &physical).unwrap();
+        assert!(e.contains("proton0") && e.contains("1886350457"), "{e}");
+        // wg-quick
+        let wg = parse_default_routes(
+            r#"[{"dst":"default","dev":"wg0","table":"51820","scope":"link"}]"#,
+        );
+        assert!(vpn_in_other_table(&wg, &physical).unwrap().contains("wg0"));
+    }
+
+    #[test]
+    fn ignores_our_tables_main_and_physical_links_elsewhere() {
+        let all = parse_default_routes(
+            r#"[{"dst":"default","gateway":"192.168.15.1","dev":"eno1","table":"4410","prefsrc":"192.168.15.9"},
+                {"dst":"default","gateway":"192.168.15.1","dev":"wlan0","table":"4411","prefsrc":"192.168.15.4"},
+                {"dst":"default","gateway":"192.168.15.1","dev":"eno1","prefsrc":"192.168.15.9","metric":100},
+                {"dst":"default","gateway":"10.0.0.1","dev":"wlan0","table":"200"}]"#,
+        );
+        assert_eq!(vpn_in_other_table(&all, &physical), None);
+    }
+
+    #[test]
+    fn a_route_without_a_device_does_not_hide_the_others() {
+        let all = parse_default_routes(
+            r#"[{"type":"unreachable","dst":"default","table":"300","metric":4278198272},
+                {"dst":"default","dev":"tun0","table":"300"}]"#,
+        );
+        assert_eq!(all.len(), 1);
+        assert!(vpn_in_other_table(&all, &physical).is_some());
     }
 
     #[test]
