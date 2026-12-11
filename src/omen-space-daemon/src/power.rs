@@ -1613,6 +1613,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Everyday,
             "change power settings",
+            "SetAcAutoSwitch",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
 
@@ -1629,6 +1631,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Everyday,
             "change power settings",
+            "SetSystemPowerSync",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
 
@@ -1648,6 +1652,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Everyday,
             "change the performance profile",
+            "SetPowerProfile",
+            &format!("profile={profile:?}"),
         )
         .await?;
         self.set_power_profile_inner(profile).await
@@ -1667,6 +1673,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change CPU power limits",
+            "SetPowerLimits",
+            &format!("enabled={enabled:?} pl1={pl1:?} pl2={pl2:?}"),
         )
         .await?;
         Ok(self.set_power_limits_inner(enabled, pl1, pl2).await)
@@ -1685,6 +1693,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change the undervolt setting",
+            "SetUndervolt",
+            &format!("mv={mv:?}"),
         )
         .await?;
         Ok(self.set_undervolt_inner(mv).await)
@@ -1702,6 +1712,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change the CPU temperature limit",
+            "SetTccOffset",
+            &format!("val={val:?}"),
         )
         .await?;
         Ok(self.set_tcc_offset_inner(val).await)
@@ -1719,6 +1731,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Everyday,
             "change app profiles",
+            "SetAppProfilesEnabled",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
         Ok(self.set_app_profiles_enabled_inner(enabled).await)
@@ -1736,6 +1750,8 @@ impl PowerService {
             &hdr,
             crate::authz::Level::Everyday,
             "change app profiles",
+            "SetAppProfiles",
+            &format!("profiles_json={profiles_json:?}"),
         )
         .await?;
         Ok(self.set_app_profiles_inner(profiles_json).await)

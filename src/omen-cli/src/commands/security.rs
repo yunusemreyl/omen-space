@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::Subcommand;
 use crossterm::style::Stylize;
-use omen_types::{SecurityLevel, SecurityProxy, SecurityStatus};
+use omen_types::{HistoryEntry, SecurityLevel, SecurityProxy, SecurityStatus};
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum SecurityCommand {
@@ -15,6 +15,47 @@ pub enum SecurityCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Recent changes to hardware settings: what, when, by which program,
+    /// and whether it was allowed
+    History {
+        /// How many entries (newest first)
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u32,
+        /// Print the raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Local time "YYYY-MM-DD HH:MM:SS".
+fn local_time(t: u64) -> String {
+    chrono::DateTime::from_timestamp(t as i64, 0)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| t.to_string())
+}
+
+/// One history line, without colours.
+pub fn history_line(e: &HistoryEntry, time: &str) -> String {
+    let who = match (e.process.is_empty(), e.user.is_empty()) {
+        (false, false) => format!("{} ({})", e.process, e.user),
+        (false, true) => e.process.clone(),
+        (true, false) => e.user.clone(),
+        _ => e.uid.map(|u| format!("uid {u}")).unwrap_or_default(),
+    };
+    let count = if e.count > 1 {
+        format!(" ×{}", e.count)
+    } else {
+        String::new()
+    };
+    let mut line = format!("{time}  {:<8} {}{count}  by {who}", e.outcome, e.action);
+    if !e.args.is_empty() {
+        line.push_str(&format!("\n      {}", e.args));
+    }
+    line
 }
 
 fn title(id: &str) -> &str {
@@ -99,6 +140,27 @@ pub async fn handle(cmd: &SecurityCommand, conn: &zbus::Connection) -> Result<()
                 println!("Firmware updates not checked yet: run with --online.");
             }
         }
+        SecurityCommand::History { limit, json } => {
+            let proxy = SecurityProxy::new(conn).await?;
+            let raw = proxy.get_history(*limit).await?;
+            if *json {
+                println!("{raw}");
+                return Ok(());
+            }
+            let entries: Vec<HistoryEntry> = serde_json::from_str(&raw)?;
+            println!("{}", "=== Change history (newest first) ===".cyan().bold());
+            if entries.is_empty() {
+                println!("No changes recorded yet.");
+            }
+            for e in &entries {
+                let line = history_line(e, &local_time(e.time));
+                if e.outcome.starts_with("denied") {
+                    println!("{}", line.red());
+                } else {
+                    println!("{line}");
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -107,6 +169,22 @@ pub async fn handle(cmd: &SecurityCommand, conn: &zbus::Connection) -> Result<()
 mod tests {
     use super::*;
     use omen_types::SecurityCheck;
+
+    #[test]
+    fn history_lines() {
+        let e = HistoryEntry {
+            action: "change CPU voltage offsets".into(),
+            args: "plane=\"cache\" offset_mv=-50".into(),
+            process: "omen-cli".into(),
+            user: "alice".into(),
+            outcome: "allowed".into(),
+            count: 2,
+            ..Default::default()
+        };
+        let l = history_line(&e, "T");
+        assert!(l.starts_with("T  allowed  change CPU voltage offsets ×2  by omen-cli (alice)"));
+        assert!(l.ends_with("plane=\"cache\" offset_mv=-50"));
+    }
 
     #[test]
     fn report_lists_rows_and_details_to_review() {

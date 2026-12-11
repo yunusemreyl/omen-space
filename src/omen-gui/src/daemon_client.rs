@@ -367,6 +367,21 @@ pub async fn get_security_status_async() -> Result<omen_types::SecurityStatus, S
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
+/// Security tab: change history, newest first.
+pub async fn get_security_history_async(
+    limit: u32,
+) -> Result<Vec<omen_types::HistoryEntry>, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .get_history(limit)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Security tab: refresh the firmware-update check, then the full status.
 pub async fn check_security_online_async() -> Result<omen_types::SecurityStatus, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;

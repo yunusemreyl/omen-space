@@ -430,6 +430,32 @@ pub trait Security {
     /// Refresh the online checks (HP BIOS catalog, fwupd) and return the full
     /// `SecurityStatus` JSON. Can take several seconds.
     async fn check_online(&self) -> zbus::Result<String>;
+    /// JSON list of `HistoryEntry`, newest first (`limit` 0 = all).
+    async fn get_history(&self, limit: u32) -> zbus::Result<String>;
+}
+
+/// One change-history entry (Security tab step 3).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryEntry {
+    /// Unix time of the (last) call.
+    pub time: u64,
+    /// D-Bus method, e.g. `SetOffset`.
+    pub method: String,
+    /// What it does, e.g. "change CPU voltage offsets".
+    pub action: String,
+    /// `everyday` / `sensitive`.
+    pub level: String,
+    /// Arguments as `name=value`, shortened.
+    pub args: String,
+    pub uid: Option<u32>,
+    pub user: String,
+    /// Calling program (`/proc/<pid>/comm`).
+    pub process: String,
+    /// `allowed`, `allowed (root)`, `allowed (no polkit)`, `denied`, `denied (no polkit)`.
+    pub outcome: String,
+    /// How many identical calls were merged into this entry.
+    pub count: u32,
 }
 
 /// How a Security status row is shown.

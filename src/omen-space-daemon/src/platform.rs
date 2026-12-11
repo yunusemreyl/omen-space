@@ -795,6 +795,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change keyboard fixes",
+            "SetKeyboardFixes",
+            &format!("prtsc={prtsc:?} f1={f1:?}"),
         )
         .await?;
         Ok(self.set_keyboard_fixes_inner(prtsc, f1).await)
@@ -812,6 +814,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Everyday,
             "change battery care",
+            "SetBatteryCare",
+            &format!("limit={limit:?}"),
         )
         .await?;
         Ok(self.set_battery_care_inner(limit).await)
@@ -832,6 +836,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Everyday,
             "change battery care",
+            "SetBatteryLimitConfig",
+            &format!("enabled={enabled:?} stop={stop:?} start={start:?} off_hold={off_hold:?}"),
         )
         .await?;
         Ok(self
@@ -851,6 +857,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Everyday,
             "change battery care",
+            "SetBatteryBypass",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
         Ok(self.set_battery_bypass_inner(enabled).await)
@@ -903,7 +911,15 @@ impl PlatformService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<String> {
-        crate::authz::require(conn, &hdr, crate::authz::Level::Everyday, "clean memory").await?;
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "clean memory",
+            "CleanMemory",
+            "",
+        )
+        .await?;
         Ok(self.clean_memory_inner().await)
     }
 
@@ -991,6 +1007,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Everyday,
             "run WMI diagnostics",
+            "RunWmiDiagnostics",
+            "",
         )
         .await?;
         Ok(self.run_wmi_diagnostics_inner().await)
@@ -1007,6 +1025,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Everyday,
             "run fan cleaning",
+            "RunFanCleaning",
+            "",
         )
         .await?;
         Ok(self.run_fan_cleaning_inner().await)
@@ -1023,6 +1043,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Everyday,
             "run fan cleaning",
+            "CancelFanCleaning",
+            "",
         )
         .await?;
         Ok(self.cancel_fan_cleaning_inner().await)
@@ -1087,6 +1109,8 @@ impl PlatformService {
             &hdr,
             crate::authz::Level::Sensitive,
             "install OMEN Space updates",
+            "ApplyAppUpdate",
+            "",
         )
         .await?;
         Ok(self.apply_app_update_inner().await)

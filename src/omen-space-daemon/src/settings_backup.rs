@@ -438,6 +438,8 @@ impl SettingsService {
             &hdr,
             crate::authz::Level::Sensitive,
             "import settings",
+            "ImportSettings",
+            &format!("bundle={bundle:?} include_tuning={include_tuning:?}"),
         )
         .await?;
         self.import_settings_inner(bundle, include_tuning).await

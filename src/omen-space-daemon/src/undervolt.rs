@@ -551,6 +551,8 @@ impl UndervoltService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change CPU voltage offsets",
+            "SetOffset",
+            &format!("plane={plane:?} offset_mv={offset_mv:?}"),
         )
         .await?;
         Ok(self.set_offset_inner(plane, offset_mv).await)
@@ -569,6 +571,8 @@ impl UndervoltService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change the CPU temperature limit",
+            "SetTccOffset",
+            &format!("val={val:?}"),
         )
         .await?;
         Ok(self.set_tcc_offset_inner(val).await)
@@ -682,6 +686,8 @@ impl UndervoltService {
             &hdr,
             crate::authz::Level::Sensitive,
             "confirm voltage offsets",
+            "Confirm",
+            "",
         )
         .await?;
         Ok(self.confirm_inner().await)

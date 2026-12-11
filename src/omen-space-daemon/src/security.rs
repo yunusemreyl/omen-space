@@ -612,6 +612,12 @@ impl SecurityService {
         serde_json::to_string(&self.status(conn).await).unwrap_or_else(|_| "{}".to_string())
     }
 
+    /// Change history (step 3), newest first; `limit` 0 = all.
+    async fn get_history(&self, limit: u32) -> String {
+        serde_json::to_string(&crate::history::latest(limit as usize))
+            .unwrap_or_else(|_| "[]".to_string())
+    }
+
     /// Refresh the online checks, then return the full status JSON.
     async fn check_online(&self, #[zbus(connection)] conn: &zbus::Connection) -> String {
         let fw = tokio::task::spawn_blocking(check_firmware_online)
