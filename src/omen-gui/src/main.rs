@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod alerts_ui;
 mod appprofiles;
 mod asset_resolver;
 mod daemon_client;

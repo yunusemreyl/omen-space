@@ -20,6 +20,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - **Privacy mode:** camera off and microphone muted, in one switch.
 
   New `Security.GetPrivacy` / `Security.SetCameraEnabled`, and `omen-cli security camera [on|off|status]`.
+- **Security tab, step 6: USB and network alerts (`omen-space-daemon`, `omen-gui`, `omen-cli`):** An **Alerts** group in the Security tab, off by default. Alerts only; nothing is blocked.
+  - **New USB devices:** a notification naming the device and what it presents itself as (keyboard, mouse, storage, camera…). A device that acts as a keyboard is flagged as a warning, since that's how "BadUSB" devices type commands.
+  - **Programs accepting connections:** a notification the first time a program starts listening for TCP connections from the network (not loopback). Programs already listening when this is turned on don't alert.
+  - Recent alerts are listed in the tab, and the USBGuard state is shown if it's installed. Settings: `/etc/omen-space/alerts.json`.
+
+  New `Security.GetAlerts` / `Security.SetAlerts`, and `omen-cli security alerts [--usb on|off] [--listening on|off]`.
 
 ### Fixed
 - **NVIDIA GPU shown as "Idle" while an external monitor is attached to it (`omen-space-daemon`):** To let an unused dGPU runtime-suspend, the daemon only queries NVML when a non-desktop process (a game, `prime-run` app, CUDA job) uses the card, and the compositor (`kwin_wayland`, `gnome-shell`, …) does not count. With a monitor on an NVIDIA-wired output (e.g. the HDMI port), the card scans out that display and stays in D0 permanently, so the Monitoring page and `omen-cli fetch` showed **Idle** with no temperature, power or load while `nvidia-smi` reported it running. The daemon now checks `/sys/class/drm/card*-*/status` for a `connected` connector on the NVIDIA PCI device (a cached kernel value; reading it never probes or wakes the card) and, when one is found and the card is awake, samples temperature, power and utilisation without the 12 s quiet window or idle-probe backoff. The GPU fan curve gets the real dGPU temperature in that case too. With only the laptop panel on the iGPU nothing changes, and NVML is still never touched while the card is runtime-suspended.

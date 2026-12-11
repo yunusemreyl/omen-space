@@ -1,4 +1,5 @@
 mod acpi_diagnostics;
+mod alerts;
 mod authz;
 mod auto_updater;
 mod battery_limit;

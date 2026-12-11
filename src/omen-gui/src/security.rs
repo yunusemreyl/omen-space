@@ -255,6 +255,7 @@ pub fn build_page() -> gtk::Box {
 
     // ── Privacy (step 5) ───────────────────────────────────────
     page.append(&crate::privacy_ui::build_group());
+    page.append(&crate::alerts_ui::build_group());
 
     // ── Status list ────────────────────────────────────────────
     let group = adw::PreferencesGroup::builder()

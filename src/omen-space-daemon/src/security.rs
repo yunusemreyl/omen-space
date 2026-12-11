@@ -620,10 +620,11 @@ struct OnlineCache {
     checked_at: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SecurityService {
     online: Arc<Mutex<OnlineCache>>,
     privacy: Arc<Mutex<crate::privacy::PrivacyConfig>>,
+    alerts: crate::alerts::Shared,
 }
 
 impl SecurityService {
@@ -640,6 +641,7 @@ impl SecurityService {
         Self {
             online: Default::default(),
             privacy: Arc::new(Mutex::new(privacy)),
+            alerts: crate::alerts::start(),
         }
     }
 
@@ -733,6 +735,34 @@ impl SecurityService {
         let snapshot = cfg.clone();
         drop(cfg);
         Ok(self.get_privacy_for(snapshot).await)
+    }
+
+    /// USB / listening-port alerts (step 6) as JSON `AlertsStatus`.
+    async fn get_alerts(&self) -> String {
+        serde_json::to_string(&crate::alerts::status(&self.alerts).await)
+            .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    async fn set_alerts(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        usb: bool,
+        listening: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change security alerts",
+            "SetAlerts",
+            &format!("usb={usb:?} listening={listening:?}"),
+        )
+        .await?;
+        crate::alerts::set(&self.alerts, usb, listening)
+            .await
+            .map_err(zbus::fdo::Error::Failed)?;
+        Ok(self.get_alerts().await)
     }
 
     /// Refresh the online checks, then return the full status JSON.

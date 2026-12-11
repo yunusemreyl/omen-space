@@ -1,7 +1,9 @@
 use anyhow::Result;
 use clap::Subcommand;
 use crossterm::style::Stylize;
-use omen_types::{HistoryEntry, PrivacyStatus, SecurityLevel, SecurityProxy, SecurityStatus};
+use omen_types::{
+    AlertsStatus, HistoryEntry, PrivacyStatus, SecurityLevel, SecurityProxy, SecurityStatus,
+};
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum SecurityCommand {
@@ -31,6 +33,38 @@ pub enum SecurityCommand {
         #[arg(value_parser = ["on", "off", "status"], default_value = "status")]
         action: String,
     },
+    /// Alerts for new USB devices and programs that start accepting network
+    /// connections: show them, or turn them on / off
+    Alerts {
+        /// on / off for USB device alerts
+        #[arg(long, value_parser = ["on", "off"])]
+        usb: Option<String>,
+        /// on / off for listening-port alerts
+        #[arg(long, value_parser = ["on", "off"])]
+        listening: Option<String>,
+    },
+}
+
+pub fn alerts_text(st: &AlertsStatus) -> String {
+    let onoff = |b: bool| if b { "on" } else { "off" };
+    let mut out = format!(
+        "USB device alerts: {}\nListening-port alerts: {}\n",
+        onoff(st.usb),
+        onoff(st.listening)
+    );
+    if let Some(g) = &st.usbguard {
+        out.push_str(&format!("USBGuard: {g}\n"));
+    }
+    for a in st.recent.iter().take(10) {
+        out.push_str(&format!(
+            "{} {}{}: {}\n",
+            local_time(a.time),
+            if a.warning { "! " } else { "" },
+            a.title,
+            a.body
+        ));
+    }
+    out
 }
 
 pub fn camera_text(st: &PrivacyStatus) -> String {
@@ -170,6 +204,16 @@ pub async fn handle(cmd: &SecurityCommand, conn: &zbus::Connection) -> Result<()
             };
             let st: PrivacyStatus = serde_json::from_str(&raw)?;
             println!("{}", camera_text(&st));
+        }
+        SecurityCommand::Alerts { usb, listening } => {
+            let proxy = SecurityProxy::new(conn).await?;
+            let mut st: AlertsStatus = serde_json::from_str(&proxy.get_alerts().await?)?;
+            if usb.is_some() || listening.is_some() {
+                let u = usb.as_deref().map_or(st.usb, |v| v == "on");
+                let l = listening.as_deref().map_or(st.listening, |v| v == "on");
+                st = serde_json::from_str(&proxy.set_alerts(u, l).await?)?;
+            }
+            print!("{}", alerts_text(&st));
         }
         SecurityCommand::History { limit, json } => {
             let proxy = SecurityProxy::new(conn).await?;

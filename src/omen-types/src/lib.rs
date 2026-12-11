@@ -437,6 +437,35 @@ pub trait Security {
     /// Turn the built-in camera on / off at the USB level; returns
     /// `PrivacyStatus` JSON. Turning it back on asks for the admin password.
     async fn set_camera_enabled(&self, enabled: bool) -> zbus::Result<String>;
+    /// JSON `AlertsStatus` (step 6).
+    async fn get_alerts(&self) -> zbus::Result<String>;
+    /// Turn USB / listening-port alerts on or off; returns `AlertsStatus` JSON.
+    async fn set_alerts(&self, usb: bool, listening: bool) -> zbus::Result<String>;
+}
+
+/// One alert (Security tab step 6).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertEntry {
+    pub time: u64,
+    /// `usb` / `listening`.
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    /// Worth acting on (e.g. a USB device that acts as a keyboard).
+    pub warning: bool,
+}
+
+/// `Security.GetAlerts` result.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertsStatus {
+    pub usb: bool,
+    pub listening: bool,
+    /// `systemctl is-active usbguard` if USBGuard is installed.
+    pub usbguard: Option<String>,
+    /// Newest first.
+    pub recent: Vec<AlertEntry>,
 }
 
 /// Camera privacy (Security tab step 5), from `Security.GetPrivacy`.

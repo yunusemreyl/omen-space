@@ -405,6 +405,31 @@ pub async fn set_camera_enabled_async(enabled: bool) -> Result<omen_types::Priva
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
+/// Security tab: USB / listening-port alerts.
+pub async fn get_alerts_async() -> Result<omen_types::AlertsStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy.get_alerts().await.map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+pub async fn set_alerts_async(
+    usb: bool,
+    listening: bool,
+) -> Result<omen_types::AlertsStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_alerts(usb, listening)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Security tab: refresh the firmware-update check, then the full status.
 pub async fn check_security_online_async() -> Result<omen_types::SecurityStatus, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;
