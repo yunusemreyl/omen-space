@@ -93,6 +93,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("mon_metric_temp", "温度"),
     ("mon_metric_load", "负载"),
     ("mon_label_load", "负载"),
+    ("mon_label_freq", "频率"),
     ("mon_label_power", "功耗"),
     ("mon_label_fan", "风扇"),
     ("mon_label_battery", "电池"),

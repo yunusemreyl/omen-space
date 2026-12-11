@@ -93,6 +93,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("mon_metric_temp", "Temp."),
     ("mon_metric_load", "Carico"),
     ("mon_label_load", "Carico"),
+    ("mon_label_freq", "Freq"),
     ("mon_label_power", "Potenza"),
     ("mon_label_fan", "Ventola"),
     ("mon_label_battery", "Batteria"),

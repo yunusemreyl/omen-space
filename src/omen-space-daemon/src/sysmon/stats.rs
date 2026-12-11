@@ -81,6 +81,28 @@ pub fn fetch_system_stats() -> SystemStats {
         cached_paths.clone()
     };
 
+    // ── 0. Average CPU frequency across cores (MHz) ──
+    // scaling_cur_freq is per-policy and already in kHz; averaging the policies
+    // is close enough for a readout and costs one directory scan.
+    {
+        let mut sum = 0u64;
+        let mut n = 0u64;
+        if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu/cpufreq") {
+            for entry in entries.flatten() {
+                let path = entry.path().join("scaling_cur_freq");
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(khz) = raw.trim().parse::<u64>() {
+                        sum += khz;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if n > 0 {
+            stats.cpu_freq_mhz = Some(sum as f64 / n as f64 / 1000.0);
+        }
+    }
+
     // ── 1. Instantaneous CPU Load from /proc/stat (Delta Calculation) ──
     if let Ok(stat_content) = fs::read_to_string("/proc/stat") {
         if let Some(first_line) = stat_content.lines().next() {
