@@ -73,6 +73,11 @@ pub struct SystemStats {
     /// or when no system battery is present. `#[serde(default)]` preserves wire compatibility.
     #[serde(default)]
     pub battery: Option<BatteryTelemetry>,
+    /// Current GPU graphics clock in MHz, `None` when the GPU is not being
+    /// sampled (idle, suspended, or no clock source). Added last so older
+    /// clients keep working through `#[serde(default)]`.
+    #[serde(default)]
+    pub gpu_freq_mhz: Option<f64>,
     /// Physical network adapters and latency. `None` from daemons that predate it.
     #[serde(default)]
     pub network: Option<NetworkTelemetry>,

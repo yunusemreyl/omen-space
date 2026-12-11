@@ -222,6 +222,8 @@ pub struct GpuMetrics {
     pub temp: Option<i32>,
     pub power: Option<f64>,
     pub util: Option<f64>,
+    /// Graphics clock in MHz, read only while NVML is already being sampled.
+    pub clock_mhz: Option<f64>,
 }
 
 static NVML_INSTANCE: OnceLock<Mutex<Option<nvml_wrapper::Nvml>>> = OnceLock::new();
@@ -302,6 +304,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                 temp: None,
                 power: None,
                 util: None,
+                clock_mhz: None,
             };
             let _ = tx.send(res.clone());
             if let Ok(mut c_guard) = CACHED_GPU_METRICS.lock() {
@@ -332,6 +335,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                 temp: None,
                 power: None,
                 util: None,
+                clock_mhz: None,
             };
             let _ = tx.send(res.clone());
             if let Ok(mut c_guard) = CACHED_GPU_METRICS.lock() {
@@ -368,6 +372,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                     let mut temp = None;
                     let mut power = None;
                     let mut util = None;
+                    let mut clock_mhz = None;
 
                     if has_clients {
                         if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
@@ -384,6 +389,11 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                         if let Ok(p) = device.power_usage() {
                             power = Some(p as f64 / 1000.0);
                         }
+                        if let Ok(c) =
+                            device.clock_info(nvml_wrapper::enum_wrappers::device::Clock::Graphics)
+                        {
+                            clock_mhz = Some(c as f64);
+                        }
                     } else if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
                         tracker.record_idle(pids, std::time::Instant::now());
                     }
@@ -393,6 +403,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                         temp,
                         power,
                         util,
+                        clock_mhz,
                     };
                     let _ = tx.send(res.clone());
                     if let Ok(mut c_guard) = CACHED_GPU_METRICS.lock() {
