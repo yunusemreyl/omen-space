@@ -1,5 +1,6 @@
 use crate::sysmon::sensors::*;
 use std::fs;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 fn get_nvidia_dgpu_path() -> Option<std::path::PathBuf> {
@@ -24,6 +25,45 @@ fn get_nvidia_dgpu_path() -> Option<std::path::PathBuf> {
             None
         })
         .clone()
+}
+
+/// Whether any DRM connector that belongs to the PCI device `pci_dev` reports `connected`.
+///
+/// Walks `<drm_root>/card*-*` (e.g. `card1-HDMI-A-2`). A connector's `device` link points at its
+/// `cardN` node, whose own `device` link points at the PCI function. Reading `status` only
+/// returns the kernel's cached connector state; it does not probe the hardware or wake the card.
+pub(crate) fn drm_display_connected_in(drm_root: &Path, pci_dev: &Path) -> bool {
+    let Ok(pci_dev) = fs::canonicalize(pci_dev) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(drm_root) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        // Connectors are `card<N>-<type>-<idx>`; skip `cardN`, `renderD*` and `version`.
+        if !name.starts_with("card") || !name.contains('-') {
+            return false;
+        }
+        let conn = entry.path();
+        let owner = fs::canonicalize(conn.join("device/device"))
+            .or_else(|_| fs::canonicalize(conn.join("device")));
+        if owner.ok().as_deref() != Some(pci_dev.as_path()) {
+            return false;
+        }
+        fs::read_to_string(conn.join("status")).is_ok_and(|s| s.trim() == "connected")
+    })
+}
+
+/// Whether a display is connected to an output wired to the NVIDIA dGPU (e.g. the HDMI port on
+/// many OMEN laptops). Such a card scans out the display and never runtime-suspends, so sampling
+/// it through NVML costs no extra power. Reads /sys only.
+pub(crate) fn nvidia_display_connected() -> bool {
+    get_nvidia_dgpu_path()
+        .is_some_and(|dev| drm_display_connected_in(Path::new("/sys/class/drm"), &dev))
 }
 
 /// True for compositor/session processes that hold an idle graphics or compute context on the dGPU.
@@ -219,6 +259,9 @@ pub fn check_nvidia_state() -> Option<bool> {
 #[derive(Clone)]
 pub struct GpuMetrics {
     pub has_clients: bool,
+    /// A display on an NVIDIA-wired output is connected, so the card stays in D0 anyway and is
+    /// sampled even without non-desktop clients.
+    pub display_attached: bool,
     pub temp: Option<i32>,
     pub power: Option<f64>,
     pub util: Option<f64>,
@@ -299,6 +342,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
             }
             let res = GpuMetrics {
                 has_clients: false,
+                display_attached: false,
                 temp: None,
                 power: None,
                 util: None,
@@ -314,7 +358,12 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
         // keeps the card busy, but NVML queries do: polling it while the card was idle-but-awake
         // kept it from staying idle long enough to reach runtime D3.
         let pids = dgpu_client_pids();
-        let skip_for_backoff = if pids.is_empty() {
+        // A connected display keeps the card in D0 regardless, so the idle-probe backoff (which
+        // exists to let the card suspend) does not apply.
+        let display_attached = nvidia_display_connected();
+        let skip_for_backoff = if display_attached {
+            false
+        } else if pids.is_empty() {
             if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
                 tracker.clear();
             }
@@ -329,6 +378,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
             release_nvml();
             let res = GpuMetrics {
                 has_clients: false,
+                display_attached: false,
                 temp: None,
                 power: None,
                 util: None,
@@ -340,8 +390,8 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
             return;
         }
 
-        // Initialized only while clients exist and released when they go away, so the daemon
-        // holds no NVML handles on an idle card.
+        // Initialized only while clients exist (or a display keeps the card awake) and released
+        // when they go away, so the daemon holds no NVML handles on an idle card.
         let nvml_lock = NVML_INSTANCE.get_or_init(|| Mutex::new(None));
 
         // Use try_lock() to avoid piling up threads if one is blocked in D3cold/D0 transition
@@ -369,7 +419,7 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                     let mut power = None;
                     let mut util = None;
 
-                    if has_clients {
+                    if has_clients || display_attached {
                         if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
                             tracker.clear();
                         }
@@ -387,9 +437,10 @@ pub fn fetch_gpu_metrics_with_timeout() -> Option<GpuMetrics> {
                     } else if let Ok(mut tracker) = IDLE_FD_TRACKER.lock() {
                         tracker.record_idle(pids, std::time::Instant::now());
                     }
-                    idle = !has_clients;
+                    idle = !has_clients && !display_attached;
                     let res = GpuMetrics {
                         has_clients,
+                        display_attached,
                         temp,
                         power,
                         util,
@@ -440,7 +491,7 @@ pub fn get_safe_gpu_temp() -> f64 {
     // Check for actual running 3D or compute processes with timeout
     // to prevent hanging Tokio's blocking pool during NVIDIA power state transitions
     if let Some(metrics) = fetch_gpu_metrics_with_timeout() {
-        has_active_clients = metrics.has_clients;
+        has_active_clients = metrics.has_clients || metrics.display_attached;
         if let Some(t) = metrics.temp {
             gpu_temp = t as f64;
         }
@@ -464,6 +515,99 @@ pub fn get_safe_gpu_temp() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// Builds a fake sysfs tree shaped like the real one on an OMEN 15 with an i915 iGPU
+    /// (`0000:00:02.0`, card2) and an NVIDIA dGPU (`0000:01:00.0`, card1), and returns
+    /// `(drm_root, igpu_dev, dgpu_dev)`.
+    fn fake_drm_tree(tag: &str, statuses: &[(&str, &str)]) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!(
+            "omen-gpu-drm-{}-{}-{:?}",
+            tag,
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let igpu = root.join("devices/pci0000:00/0000:00:02.0");
+        let dgpu = root.join("devices/pci0000:00/0000:00:01.0/0000:01:00.0");
+        let drm_root = root.join("class/drm");
+        fs::create_dir_all(&drm_root).unwrap();
+        for (dev, card) in [(&igpu, "card2"), (&dgpu, "card1")] {
+            let card_dir = dev.join("drm").join(card);
+            fs::create_dir_all(&card_dir).unwrap();
+            symlink(dev, card_dir.join("device")).unwrap();
+            symlink(&card_dir, drm_root.join(card)).unwrap();
+        }
+        fs::write(drm_root.join("version"), "drm 1.1.0\n").unwrap();
+        for (conn, status) in statuses {
+            let (card, dev) = if conn.starts_with("card1-") {
+                ("card1", &dgpu)
+            } else {
+                ("card2", &igpu)
+            };
+            let card_dir = dev.join("drm").join(card);
+            let conn_dir = card_dir.join(conn);
+            fs::create_dir_all(&conn_dir).unwrap();
+            symlink(&card_dir, conn_dir.join("device")).unwrap();
+            fs::write(conn_dir.join("status"), format!("{status}\n")).unwrap();
+            symlink(&conn_dir, drm_root.join(conn)).unwrap();
+        }
+        (drm_root, igpu, dgpu)
+    }
+
+    #[test]
+    fn drm_display_connected_on_nvidia_output() {
+        let (drm, igpu, dgpu) = fake_drm_tree(
+            "nvidia",
+            &[
+                ("card1-HDMI-A-2", "connected"),
+                ("card1-eDP-2", "disconnected"),
+                ("card2-eDP-1", "connected"),
+            ],
+        );
+        assert!(drm_display_connected_in(&drm, &dgpu));
+        assert!(drm_display_connected_in(&drm, &igpu));
+
+        let _ = fs::remove_dir_all(drm.join("../.."));
+    }
+
+    #[test]
+    fn drm_display_connected_on_igpu_only() {
+        let (drm, igpu, dgpu) = fake_drm_tree(
+            "igpu",
+            &[
+                ("card1-HDMI-A-2", "disconnected"),
+                ("card1-DP-2", "disconnected"),
+                ("card2-eDP-1", "connected"),
+                ("card2-HDMI-A-1", "connected"),
+            ],
+        );
+        assert!(!drm_display_connected_in(&drm, &dgpu));
+        assert!(drm_display_connected_in(&drm, &igpu));
+
+        let _ = fs::remove_dir_all(drm.join("../.."));
+    }
+
+    #[test]
+    fn drm_display_all_disconnected_or_missing() {
+        let (drm, _igpu, dgpu) = fake_drm_tree(
+            "none",
+            &[
+                ("card1-HDMI-A-2", "disconnected"),
+                ("card1-DP-3", "unknown"),
+                ("card2-eDP-1", "disconnected"),
+            ],
+        );
+        assert!(!drm_display_connected_in(&drm, &dgpu));
+        assert!(!drm_display_connected_in(
+            &drm.join("does-not-exist"),
+            &dgpu
+        ));
+        assert!(!drm_display_connected_in(&drm, &drm.join("no-such-device")));
+
+        let _ = fs::remove_dir_all(drm.join("../.."));
+    }
 
     #[test]
     fn test_is_desktop_process() {

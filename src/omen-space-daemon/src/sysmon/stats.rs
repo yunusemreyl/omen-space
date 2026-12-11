@@ -289,13 +289,14 @@ pub fn fetch_system_stats() -> SystemStats {
         if let Some(metrics) = fetch_gpu_metrics_with_timeout() {
             stats.gpu_sample_state = if metrics.temp.is_some() || metrics.power.is_some() {
                 omen_types::GpuSampleState::Active
-            } else if !metrics.has_clients {
+            } else if !metrics.has_clients && !metrics.display_attached {
                 // No dGPU clients: NVML is deliberately not queried so the card can suspend.
                 omen_types::GpuSampleState::Deferred
             } else {
                 omen_types::GpuSampleState::Unavailable
             };
-            has_active_clients = metrics.has_clients;
+            // A display on the dGPU keeps it in D0 anyway: keep sampling, no quiet window.
+            has_active_clients = metrics.has_clients || metrics.display_attached;
             if let Some(t) = metrics.temp {
                 stats.gpu_temp = t;
             }
