@@ -23,6 +23,7 @@ mod settings_backup_ui;
 mod toast;
 mod ui_scale;
 mod undervolt;
+mod undervolt_trial;
 mod updater;
 const APP_ID: &str = "org.hp.OmenSpace";
 

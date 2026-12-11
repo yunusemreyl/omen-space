@@ -70,6 +70,7 @@ fn title(id: &str) -> &str {
         "firmware" => "Firmware updates",
         "disk_encryption" => "Disk encryption",
         "firewall" => "Firewall",
+        "undervolt" => "Undervolt protection",
         other => other,
     }
 }

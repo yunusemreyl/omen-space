@@ -833,7 +833,7 @@ pub fn build_page() -> gtk::Box {
     let warn_title_apply = warn_title.clone();
     let warn_desc_apply = warn_desc.clone();
     let badge_apply = status_badge.clone();
-    apply_btn.connect_clicked(move |_| {
+    apply_btn.connect_clicked(move |btn| {
         let core_mv = *core_val_c.borrow();
         let cache_mv = cache_s_apply.value().round() as i32;
         let pl1 = pl1_s_apply.value().round() as i32;
@@ -849,15 +849,29 @@ pub fn build_page() -> gtk::Box {
             let wt = warn_title_apply.clone();
             let wd = warn_desc_apply.clone();
             let bd = badge_apply.clone();
+            let root = btn.root();
+            let (prev_core, prev_cache) = (*loaded_c.borrow(), *loaded_ca.borrow());
             glib::spawn_future_local(async move {
                 let r1 = crate::daemon_client::set_offset_async("core".to_string(), core_mv).await;
                 let r2 =
                     crate::daemon_client::set_offset_async("cache".to_string(), cache_mv).await;
                 let ok1 = r1.as_deref().is_ok_and(|s| s == "OK");
                 let ok2 = r2.as_deref().is_ok_and(|s| s == "OK");
+                // A refused password prompt is not a hardware lock (Security step 2).
+                let denied = [&r1, &r2].iter().any(|r| {
+                    r.as_ref()
+                        .is_err_and(|e| crate::undervolt_trial::is_auth_error(&e.to_string()))
+                });
                 if ok1 && ok2 {
                     *loaded_c.borrow_mut() = core_mv;
                     *loaded_ca.borrow_mut() = cache_mv;
+                    // Large offsets are on trial: ask whether to keep them.
+                    crate::undervolt_trial::offer_keep(
+                        root, prev_core, prev_cache, loaded_c, loaded_ca,
+                    )
+                    .await;
+                } else if denied {
+                    crate::undervolt_trial::toast(root.as_ref(), i18n::t("uv_not_authorized"));
                 } else {
                     wt.set_label(i18n::t("uv_lock_title"));
                     wd.set_label(i18n::t("uv_lock_desc"));
@@ -1030,6 +1044,15 @@ pub fn build_page() -> gtk::Box {
                             "Curve Optimizer is not supported on this AMD Ryzen generation.",
                         );
                     }
+                } else if state.get("lock_reason").and_then(|v| v.as_str())
+                    == Some("kernel_lockdown")
+                {
+                    // Kernel lockdown blocks MSR writes (Security step 4).
+                    warn_title_clone.set_label(i18n::t("uv_lock_title"));
+                    warn_desc_clone.set_label(i18n::t("uv_lock_kernel_desc"));
+                    badge_load.set_label(i18n::t("msr_protected"));
+                    badge_load.set_css_classes(&["badge-warn"]);
+                    volt_group_clone.set_sensitive(false);
                 } else {
                     badge_load.set_label("MSR OK");
                     badge_load.set_css_classes(&["badge-ok"]);

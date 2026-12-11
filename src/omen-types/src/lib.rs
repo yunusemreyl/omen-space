@@ -480,7 +480,7 @@ pub enum SecurityLevel {
 #[serde(default)]
 pub struct SecurityCheck {
     /// Stable id: `authorization`, `secure_boot`, `module_signing`, `tpm`, `lockdown`,
-    /// `cpu_vulnerabilities`, `bios`, `firmware`, `disk_encryption`, `firewall`.
+    /// `cpu_vulnerabilities`, `bios`, `firmware`, `disk_encryption`, `firewall`, `undervolt`.
     pub id: String,
     pub level: SecurityLevel,
     /// Short technical value ("Enabled", "TPM 2.0", "F.12 → F.14").

@@ -46,6 +46,7 @@ fn keys(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "sec_disk_encryption_fix",
         ),
         "firewall" => ("sec_firewall", "sec_firewall_desc", "sec_firewall_fix"),
+        "undervolt" => ("sec_undervolt", "sec_undervolt_desc", "sec_undervolt_fix"),
         _ => return None,
     })
 }
@@ -408,6 +409,7 @@ mod tests {
             "firmware",
             "disk_encryption",
             "firewall",
+            "undervolt",
         ] {
             let (t, d, f) = keys(id).expect(id);
             for k in [t, d, f] {
