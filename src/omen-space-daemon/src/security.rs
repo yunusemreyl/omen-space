@@ -623,11 +623,24 @@ struct OnlineCache {
 #[derive(Clone, Default)]
 pub struct SecurityService {
     online: Arc<Mutex<OnlineCache>>,
+    privacy: Arc<Mutex<crate::privacy::PrivacyConfig>>,
 }
 
 impl SecurityService {
+    async fn get_privacy_for(&self, cfg: crate::privacy::PrivacyConfig) -> String {
+        let st = tokio::task::spawn_blocking(move || crate::privacy::status(&cfg))
+            .await
+            .unwrap_or_default();
+        serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string())
+    }
+
     pub fn new() -> Self {
-        Self::default()
+        let privacy = crate::privacy::PrivacyConfig::load();
+        crate::privacy::apply_saved(&privacy);
+        Self {
+            online: Default::default(),
+            privacy: Arc::new(Mutex::new(privacy)),
+        }
     }
 
     async fn status(&self, conn: &zbus::Connection) -> SecurityStatus {
@@ -673,6 +686,53 @@ impl SecurityService {
     async fn get_history(&self, limit: u32) -> String {
         serde_json::to_string(&crate::history::latest(limit as usize))
             .unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Camera privacy status (step 5) as JSON `PrivacyStatus`.
+    async fn get_privacy(&self) -> String {
+        let cfg = self.privacy.lock().await.clone();
+        self.get_privacy_for(cfg).await
+    }
+
+    /// Turn the built-in camera on / off. Off is an everyday action; turning
+    /// it back on needs the admin password, so a program running as the user
+    /// can't silently undo it.
+    async fn set_camera_enabled(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        let level = if enabled {
+            crate::authz::Level::Sensitive
+        } else {
+            crate::authz::Level::Everyday
+        };
+        crate::authz::require(
+            conn,
+            &hdr,
+            level,
+            if enabled {
+                "turn the camera on"
+            } else {
+                "turn the camera off"
+            },
+            "SetCameraEnabled",
+            &format!("enabled={enabled:?}"),
+        )
+        .await?;
+        let mut cfg = self.privacy.lock().await;
+        let mut next = cfg.clone();
+        let next = tokio::task::spawn_blocking(move || {
+            crate::privacy::set_camera_enabled(&mut next, enabled).map(|_| next)
+        })
+        .await
+        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?
+        .map_err(zbus::fdo::Error::Failed)?;
+        *cfg = next;
+        let snapshot = cfg.clone();
+        drop(cfg);
+        Ok(self.get_privacy_for(snapshot).await)
     }
 
     /// Refresh the online checks, then return the full status JSON.

@@ -382,6 +382,29 @@ pub async fn get_security_history_async(
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
+/// Security tab: camera privacy status.
+pub async fn get_privacy_async() -> Result<omen_types::PrivacyStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy.get_privacy().await.map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// Security tab: turn the built-in camera on / off.
+pub async fn set_camera_enabled_async(enabled: bool) -> Result<omen_types::PrivacyStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy
+        .set_camera_enabled(enabled)
+        .await
+        .map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// Security tab: refresh the firmware-update check, then the full status.
 pub async fn check_security_online_async() -> Result<omen_types::SecurityStatus, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;

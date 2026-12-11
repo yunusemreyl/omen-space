@@ -253,6 +253,9 @@ pub fn build_page() -> gtk::Box {
         .build();
     page.append(&error);
 
+    // ── Privacy (step 5) ───────────────────────────────────────
+    page.append(&crate::privacy_ui::build_group());
+
     // ── Status list ────────────────────────────────────────────
     let group = adw::PreferencesGroup::builder()
         .title(i18n::t("sec_group_status"))
