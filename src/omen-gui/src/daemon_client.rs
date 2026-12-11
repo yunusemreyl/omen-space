@@ -357,6 +357,26 @@ pub async fn set_app_limit_async(
 }
 
 /// Settings backup: the daemon's settings bundle (JSON).
+/// Security tab: local checks plus the cached online ones.
+pub async fn get_security_status_async() -> Result<omen_types::SecurityStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy.get_status().await.map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// Security tab: refresh the firmware-update check, then the full status.
+pub async fn check_security_online_async() -> Result<omen_types::SecurityStatus, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = omen_types::SecurityProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let json = proxy.check_online().await.map_err(settings_error_text)?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 pub async fn export_settings_async() -> Result<String, String> {
     let conn = get_conn().await.map_err(|e| e.to_string())?;
     let proxy = SettingsProxy::new(&conn).await.map_err(|e| e.to_string())?;
