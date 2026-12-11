@@ -949,6 +949,15 @@ pub fn set_tcc_offset_sync(val: i32) {
     });
 }
 
+/// Keep voltage offsets that are on trial (Security step 4).
+pub async fn confirm_undervolt_async() -> Result<String, String> {
+    let conn = get_conn().await.map_err(|e| e.to_string())?;
+    let proxy = UndervoltProxy::new(&conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    proxy.confirm().await.map_err(settings_error_text)
+}
+
 pub async fn get_undervolt_state_async() -> Result<String, Box<dyn std::error::Error>> {
     let conn = get_conn().await?;
     let proxy = UndervoltProxy::new(&conn).await?;

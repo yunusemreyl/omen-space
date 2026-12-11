@@ -537,6 +537,62 @@ pub(crate) fn authorization_check(enforced: bool, polkit: bool) -> SecurityCheck
     }
 }
 
+// ── Undervolt protection (step 4) ────────────────────────────────────────────
+
+fn cpu_model() -> String {
+    fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|c| {
+            c.lines()
+                .find(|l| l.starts_with("model name"))
+                .and_then(|l| l.split(':').nth(1))
+                .map(|m| m.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn undervolt_check(lock: Option<&str>) -> SecurityCheck {
+    let protections = vec![
+        format!(
+            "Large offsets (below {} mV, or Curve Optimizer below {}) are reverted after {} s unless kept",
+            crate::undervolt::TRIAL_THRESHOLD_INTEL_MV,
+            crate::undervolt::TRIAL_THRESHOLD_AMD,
+            crate::undervolt::TRIAL_SECS
+        ),
+        "Offsets are reset to 0 after a crash, freeze or power loss".to_string(),
+        "Changing them needs the administrator password".to_string(),
+    ];
+    match lock {
+        None => check("undervolt", SecurityLevel::Ok, "Protected", protections),
+        Some("cpu_model") => check("undervolt", SecurityLevel::Ok, "Locked by the CPU", vec![]),
+        Some("kernel_lockdown") => check(
+            "undervolt",
+            SecurityLevel::Ok,
+            "Blocked by kernel lockdown",
+            vec![],
+        ),
+        Some("bios") => check("undervolt", SecurityLevel::Ok, "Locked by the BIOS", vec![]),
+        _ => check("undervolt", SecurityLevel::Info, "Not available", vec![]),
+    }
+}
+
+fn check_undervolt() -> SecurityCheck {
+    let model = cpu_model();
+    let amd = model.to_uppercase().contains("AMD");
+    let available = if amd {
+        which("ryzenadj")
+    } else {
+        Path::new("/dev/cpu/0/msr").exists()
+    };
+    let lockdown = crate::undervolt::kernel_lockdown_mode();
+    undervolt_check(crate::undervolt::lock_reason(
+        available,
+        crate::undervolt::is_cpu_voltage_locked(&model),
+        lockdown.as_deref(),
+        false,
+    ))
+}
+
 /// Local checks, in display order (`firmware` is inserted from the cache).
 fn local_checks(root: &Path) -> Vec<SecurityCheck> {
     let sb = check_secure_boot(root);
@@ -554,6 +610,7 @@ fn local_checks(root: &Path) -> Vec<SecurityCheck> {
         check_bios(root),
         check_disk_encryption(),
         check_firewall(),
+        check_undervolt(),
     ]
 }
 
@@ -756,6 +813,16 @@ mod tests {
         assert_eq!(authorization_check(true, true).level, SecurityLevel::Ok);
         assert_eq!(authorization_check(true, false).level, SecurityLevel::Warn);
         assert_eq!(authorization_check(false, true).level, SecurityLevel::Info);
+    }
+
+    #[test]
+    fn undervolt_row() {
+        assert_eq!(undervolt_check(None).value, "Protected");
+        assert_eq!(undervolt_check(Some("cpu_model")).level, SecurityLevel::Ok);
+        assert_eq!(
+            undervolt_check(Some("unavailable")).level,
+            SecurityLevel::Info
+        );
     }
 
     #[test]
