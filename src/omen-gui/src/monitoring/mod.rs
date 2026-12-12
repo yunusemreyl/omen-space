@@ -72,6 +72,17 @@ fn gpu_is_idle(stats: &SystemStats) -> bool {
     ) || (stats.gpu_sample_state == GpuSampleState::Unknown && stats.gpu_pwr < 0.0)
 }
 
+/// Text for the GPU column's Freq stat: the graphics clock while the dGPU is
+/// sampled, the shared idle text while the daemon deliberately leaves it
+/// alone, and dashes when there is no clock reading.
+fn format_gpu_freq(stats: &SystemStats) -> String {
+    match stats.gpu_freq_mhz {
+        Some(mhz) if mhz > 0.0 => format!("{:.0} MHz", mhz),
+        _ if gpu_is_idle(stats) => i18n::t("mon_gpu_idle").to_string(),
+        _ => "── MHz".to_string(),
+    }
+}
+
 fn format_gpu_power(stats: &SystemStats) -> String {
     if stats.gpu_sample_state == GpuSampleState::Unavailable && stats.gpu_pwr < 0.0 {
         // Real sampling failure (e.g. NVML timeout), not an idle GPU.
@@ -467,6 +478,7 @@ pub fn build_telemetry_dock() -> gtk::Box {
         gpu_col
             .load_val
             .set_label(&format!("{}%", (stats.gpu_load * 100.0).round() as i32));
+        gpu_col.freq_val.set_label(&format_gpu_freq(&stats));
         gpu_col.pwr_val.set_label(&format_gpu_power(&stats));
         let f2 = if stats.fan2_rpm > 0 {
             stats.fan2_rpm
@@ -671,7 +683,7 @@ fn build_proc_panel(
             .build(),
     );
     let freq_val = gtk::Label::builder()
-        .label("-- MHz")
+        .label("── MHz")
         .css_classes(["os-mon-stat"])
         .halign(gtk::Align::Start)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -1604,6 +1616,7 @@ pub fn build_monitor_page() -> gtk::Box {
         gpu_panel
             .load_val
             .set_label(&format!("{}%", (stats.gpu_load * 100.0).round() as i32));
+        gpu_panel.freq_val.set_label(&format_gpu_freq(&stats));
         gpu_panel.pwr_val.set_label(&format_gpu_power(&stats));
         let f2 = if stats.fan2_rpm > 0 {
             stats.fan2_rpm
@@ -1754,6 +1767,50 @@ pub fn build_monitor_page() -> gtk::Box {
 mod tests {
     use super::*;
 
+    fn stats(state: GpuSampleState, pwr: f64, freq: Option<f64>) -> SystemStats {
+        SystemStats {
+            gpu_sample_state: state,
+            gpu_pwr: pwr,
+            gpu_freq_mhz: freq,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gpu_freq_shows_clock_when_sampled() {
+        let s = stats(GpuSampleState::Active, 45.0, Some(1395.4));
+        assert_eq!(format_gpu_freq(&s), "1395 MHz");
+    }
+
+    #[test]
+    fn gpu_freq_shows_idle_text_when_not_sampled() {
+        for s in [
+            stats(GpuSampleState::Suspended, -1.0, None),
+            stats(GpuSampleState::Deferred, -2.0, None),
+            stats(GpuSampleState::Unknown, -1.0, None),
+        ] {
+            assert_eq!(format_gpu_freq(&s), i18n::t("mon_gpu_idle"));
+        }
+    }
+
+    #[test]
+    fn gpu_freq_shows_dashes_without_a_reading() {
+        // Active but no clock (e.g. amdgpu/i915 hwmon path, older daemon).
+        assert_eq!(
+            format_gpu_freq(&stats(GpuSampleState::Active, 20.0, None)),
+            "── MHz"
+        );
+        // A real sampling failure is not "idle".
+        assert_eq!(
+            format_gpu_freq(&stats(GpuSampleState::Unavailable, -1.0, None)),
+            "── MHz"
+        );
+        // A zero clock is not a meaningful reading.
+        assert_eq!(
+            format_gpu_freq(&stats(GpuSampleState::Active, 20.0, Some(0.0))),
+            "── MHz"
+        );
+    }
     /// A dGPU kept awake by an external display is sampled at near-zero load. It must show its
     /// temperature and power, not "Idle".
     #[test]

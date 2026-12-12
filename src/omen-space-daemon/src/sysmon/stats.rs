@@ -306,6 +306,7 @@ pub fn fetch_system_stats() -> SystemStats {
             if let Some(u) = metrics.util {
                 stats.gpu_load = u;
             }
+            stats.gpu_freq_mhz = metrics.clock_mhz;
 
             if has_active_clients {
                 // Workload running: clear cooldown
