@@ -34,6 +34,11 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: commands::power::PowerCommand,
     },
+    /// Security status (Secure Boot, TPM, firmware, encryption, firewall…)
+    Security {
+        #[command(subcommand)]
+        cmd: commands::security::SecurityCommand,
+    },
     /// System and diagnostic operations
     System {
         #[command(subcommand)]
@@ -102,6 +107,7 @@ async fn run_command(cmd: &Commands, conn: &zbus::Connection) -> Result<()> {
         Commands::Fan { cmd } => commands::fan::handle(cmd, conn).await?,
         Commands::Power { cmd } => commands::power::handle(cmd, conn).await?,
         Commands::System { cmd } => commands::system::handle(cmd, conn).await?,
+        Commands::Security { cmd } => commands::security::handle(cmd, conn).await?,
         Commands::Overlay { cmd } => commands::overlay::handle(cmd, conn).await?,
     }
     Ok(())
