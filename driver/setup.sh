@@ -336,12 +336,17 @@ do_install() {
     # Remove all existing DKMS entries for this module (including same-version
     # state so source updates never reuse cached build artifacts, #338).
     dkms remove -m "$MODNAME" -v "$MODVER" --all 2>/dev/null || true
-    if dkms status "$MODNAME" 2>/dev/null | grep -q "$MODNAME"; then
+    if [ -d "/var/lib/dkms/${MODNAME}" ]; then
         warn "Removing existing DKMS entries for $MODNAME..."
-        for v in $(dkms status "$MODNAME" | grep -oP "(?<=${MODNAME}[/, ])[^,:]+" | tr -d ' ' | sort -u); do
-            [ -z "$v" ] && continue
+        for d in "/var/lib/dkms/${MODNAME}"/*; do
+            [ -d "$d" ] && [ ! -L "$d" ] || continue
+            v=$(basename "$d")
+            [ "$v" = "original_module" ] && continue
             dkms remove -m "$MODNAME" -v "$v" --all 2>/dev/null || true
+            rm -rf "$d"
         done
+        # Clean up any dangling kernel-* symlinks left by removed versions
+        find "/var/lib/dkms/${MODNAME}" -maxdepth 1 -xtype l -delete 2>/dev/null || true
     fi
     rm -rf "/var/lib/dkms/${MODNAME}/${MODVER}"
     # Drop source trees of superseded versions (dkms remove leaves /usr/src alone).
