@@ -446,7 +446,102 @@ impl MuxService {
 #[interface(name = "org.hp.omen.Mux")]
 impl MuxService {
     /// SetGpuMode — validates requested mode against BIOS/hardware capabilities before writing sysfs.
-    async fn set_gpu_mode(&self, mode: String) -> String {
+    async fn set_gpu_mode(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        mode: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change the GPU mode",
+        )
+        .await?;
+        Ok(self.set_gpu_mode_inner(mode).await)
+    }
+
+    /// GetGpuInfo — returns current mode, supported modes, boot state, PRIME availability, and displays.
+    async fn get_gpu_info(&self) -> String {
+        let g = self.inner.lock().await;
+        let available = Self::wmi_available();
+        let backend = if available { "wmi-native" } else { "none" };
+        let available_backends: Vec<&str> = if available {
+            vec!["wmi-native"]
+        } else {
+            vec![]
+        };
+        let forced_backend = g.config.mux_backend.clone();
+        let cached = g.cached_mode.clone();
+        let boot_mode = g.boot_mode.clone();
+        drop(g);
+
+        let topo = Self::detect_gpu_topology();
+        let routing_mode = Self::detect_routing_mode(&topo).await;
+        let fw_mode = Self::read_firmware_mux_mode().await;
+        let mode = fw_mode.clone().unwrap_or_else(|| routing_mode.clone());
+        let supported_modes = Self::detect_supported_modes(fw_mode.as_deref()).await;
+        let supports_advanced_optimus = supported_modes.iter().any(|m| m == "advanced");
+        let supports_integrated = supported_modes.iter().any(|m| m == "integrated");
+        let reboot_pending = compute_reboot_pending(
+            boot_mode.as_deref(),
+            &mode,
+            cached.as_deref(),
+            &routing_mode,
+        );
+        let displays = Self::get_displays().await;
+        let prime_offload_available = topo.has_nvidia && topo.has_igpu;
+        let has_prime_run = Path::new("/usr/bin/prime-run").exists();
+
+        let json = serde_json::json!({
+            "available": available,
+            "backend": backend,
+            "available_backends": available_backends,
+            "forced_backend": forced_backend,
+            "mode": mode,
+            "boot_mode": boot_mode,
+            "pending_mode": cached,
+            "reboot_pending": reboot_pending,
+            "routing_mode": routing_mode,
+            "supported_modes": supported_modes,
+            "supports_advanced_optimus": supports_advanced_optimus,
+            "supports_integrated": supports_integrated,
+            "prime_offload_available": prime_offload_available,
+            "has_prime_run": has_prime_run,
+            "dgpu_power_state": topo.dgpu_power_state,
+            "displays": displays,
+        });
+        json.to_string()
+    }
+
+    /// SetMuxBackend — mirrors Python MUXService.SetMuxBackend().
+    async fn set_mux_backend(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        backend: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change the GPU mode",
+        )
+        .await?;
+        Ok(self.set_mux_backend_inner(backend).await)
+    }
+
+    async fn ping(&self) -> String {
+        "OK".to_string()
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl MuxService {
+    pub(crate) async fn set_gpu_mode_inner(&self, mode: String) -> String {
         let mode = mode.trim().to_lowercase();
         if !CANONICAL_MUX_MODES.contains(&mode.as_str()) {
             return "FAIL".to_string();
@@ -504,61 +599,7 @@ impl MuxService {
         }
     }
 
-    /// GetGpuInfo — returns current mode, supported modes, boot state, PRIME availability, and displays.
-    async fn get_gpu_info(&self) -> String {
-        let g = self.inner.lock().await;
-        let available = Self::wmi_available();
-        let backend = if available { "wmi-native" } else { "none" };
-        let available_backends: Vec<&str> = if available {
-            vec!["wmi-native"]
-        } else {
-            vec![]
-        };
-        let forced_backend = g.config.mux_backend.clone();
-        let cached = g.cached_mode.clone();
-        let boot_mode = g.boot_mode.clone();
-        drop(g);
-
-        let topo = Self::detect_gpu_topology();
-        let routing_mode = Self::detect_routing_mode(&topo).await;
-        let fw_mode = Self::read_firmware_mux_mode().await;
-        let mode = fw_mode.clone().unwrap_or_else(|| routing_mode.clone());
-        let supported_modes = Self::detect_supported_modes(fw_mode.as_deref()).await;
-        let supports_advanced_optimus = supported_modes.iter().any(|m| m == "advanced");
-        let supports_integrated = supported_modes.iter().any(|m| m == "integrated");
-        let reboot_pending = compute_reboot_pending(
-            boot_mode.as_deref(),
-            &mode,
-            cached.as_deref(),
-            &routing_mode,
-        );
-        let displays = Self::get_displays().await;
-        let prime_offload_available = topo.has_nvidia && topo.has_igpu;
-        let has_prime_run = Path::new("/usr/bin/prime-run").exists();
-
-        let json = serde_json::json!({
-            "available": available,
-            "backend": backend,
-            "available_backends": available_backends,
-            "forced_backend": forced_backend,
-            "mode": mode,
-            "boot_mode": boot_mode,
-            "pending_mode": cached,
-            "reboot_pending": reboot_pending,
-            "routing_mode": routing_mode,
-            "supported_modes": supported_modes,
-            "supports_advanced_optimus": supports_advanced_optimus,
-            "supports_integrated": supports_integrated,
-            "prime_offload_available": prime_offload_available,
-            "has_prime_run": has_prime_run,
-            "dgpu_power_state": topo.dgpu_power_state,
-            "displays": displays,
-        });
-        json.to_string()
-    }
-
-    /// SetMuxBackend — mirrors Python MUXService.SetMuxBackend().
-    async fn set_mux_backend(&self, backend: String) -> String {
+    pub(crate) async fn set_mux_backend_inner(&self, backend: String) -> String {
         if backend != "auto" && backend != "wmi-native" {
             return "FAIL".to_string();
         }
@@ -566,10 +607,6 @@ impl MuxService {
         g.config.mux_backend = backend.clone();
         g.config.save();
         info!("SetMuxBackend: '{}'", backend);
-        "OK".to_string()
-    }
-
-    async fn ping(&self) -> String {
         "OK".to_string()
     }
 }

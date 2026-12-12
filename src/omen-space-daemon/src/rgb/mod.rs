@@ -1509,150 +1509,96 @@ impl RgbService {
 
 #[interface(name = "org.hp.omen.Rgb")]
 impl RgbService {
-    async fn set_color(&self, zone_val: i32, hex_color: String) -> String {
-        let hex = hex_color.trim_start_matches('#').to_uppercase();
-        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return "FAIL".to_string();
-        }
-        if zone_val != 8 && !(0..17).contains(&zone_val) {
-            return "FAIL".to_string();
-        }
-        {
-            let mut g = self.inner.lock().await;
-            if g.config.mode == "per_key_custom" {
-                g.config.mode = "static".to_string();
-            }
-            g.config.power = true;
-            g.desktop_off = false;
-            g.config.hw_effects = false;
-            if g.config.colors.len() < 17 {
-                g.config.colors.resize(17, "0099ED".to_string());
-            }
-            if zone_val == 8 {
-                for slot in g.config.colors.iter_mut().take(8) {
-                    *slot = hex.clone();
-                }
-            } else {
-                g.config.colors[zone_val as usize] = hex.clone();
-            }
-            g.dirty_state = true;
-            g.dirty_save = true;
-            g.last_save_request = Some(std::time::Instant::now());
-        }
-
-        self.wakeup.notify_one();
-        "OK".to_string()
+    async fn set_color(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        zone_val: i32,
+        hex_color: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+        Ok(self.set_color_inner(zone_val, hex_color).await)
     }
+    async fn set_mode(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        mode_str: String,
+        speed_val: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
 
-    async fn set_mode(&self, mode_str: String, speed_val: i32) -> String {
-        if !VALID_MODES.contains(&mode_str.as_str()) {
-            return "FAIL".to_string();
-        }
-        {
-            let mut g = self.inner.lock().await;
-            let new_speed = (speed_val as u32).clamp(1, 100);
-            let speed_only = is_speed_only_update(
-                &g.config.mode,
-                &mode_str,
-                g.config.power,
-                g.config.hw_effects,
-                g.hw.is_new_driver,
-            );
-            if speed_only {
-                g.config.speed = new_speed;
-            } else {
-                g.config.mode = mode_str;
-                g.config.speed = new_speed;
-                g.config.power = true;
-                g.desktop_off = false;
-                g.dirty_state = true;
-            }
-            g.dirty_save = true;
-            g.last_save_request = Some(std::time::Instant::now());
-        }
-
-        self.wakeup.notify_one();
-        "OK".to_string()
+        Ok(self.set_mode_inner(mode_str, speed_val).await)
     }
-
     async fn set_global(
         &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         power_val: bool,
         brightness_val: i32,
         direction_str: String,
-    ) -> String {
-        if !VALID_DIRECTIONS.contains(&direction_str.as_str()) {
-            return "FAIL".to_string();
-        }
-        let Some(brightness) = brightness_percent(brightness_val) else {
-            return "FAIL".to_string();
-        };
-        {
-            let mut g = self.inner.lock().await;
-            g.config.power = power_val;
-            g.desktop_off = false;
-            g.config.brightness = brightness;
-            g.config.direction = direction_str;
-            g.dirty_state = true;
-            g.dirty_save = true;
-            g.last_save_request = Some(std::time::Instant::now());
-        }
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
 
-        self.wakeup.notify_one();
-        "OK".to_string()
+        Ok(self
+            .set_global_inner(power_val, brightness_val, direction_str)
+            .await)
     }
+    async fn set_lightbar_color(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        zone_val: i32,
+        hex_color: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
 
-    async fn set_lightbar_color(&self, zone_val: i32, hex_color: String) -> String {
-        let hex = hex_color.trim_start_matches('#').to_uppercase();
-        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return "FAIL".to_string();
-        }
-        {
-            let mut g = self.inner.lock().await;
-            if g.config.lightbar_colors.len() < 4 {
-                g.config.lightbar_colors.resize(4, "000000".to_string());
-            }
-            if zone_val == 4 {
-                for slot in g.config.lightbar_colors.iter_mut().take(4) {
-                    *slot = hex.clone();
-                }
-            } else if (0..4).contains(&zone_val) {
-                g.config.lightbar_colors[zone_val as usize] = hex;
-            } else {
-                return "FAIL".to_string();
-            }
-            g.config.lightbar_power = true;
-            g.dirty_lightbar = true;
-            g.dirty_save = true;
-            g.last_save_request = Some(std::time::Instant::now());
-        }
-        self.wakeup.notify_one();
-        "OK".to_string()
+        Ok(self.set_lightbar_color_inner(zone_val, hex_color).await)
     }
-
     async fn set_lightbar_global(
         &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         power_val: bool,
         brightness_val: i32,
         mode_str: String,
         speed_val: i32,
-    ) -> String {
-        let Some(brightness) = brightness_percent(brightness_val) else {
-            return "FAIL".to_string();
-        };
-        {
-            let mut g = self.inner.lock().await;
-            g.config.lightbar_power = power_val;
-            g.config.lightbar_brightness = brightness;
-            g.config.lightbar_mode = mode_str;
-            // Clamp before the cast: a negative i32 would wrap to a huge u32.
-            g.config.lightbar_speed = speed_val.clamp(1, 100) as u32;
-            g.dirty_lightbar = true;
-            g.dirty_save = true;
-            g.last_save_request = Some(std::time::Instant::now());
-        }
-        self.wakeup.notify_one();
-        "OK".to_string()
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self
+            .set_lightbar_global_inner(power_val, brightness_val, mode_str, speed_val)
+            .await)
     }
 
     async fn get_state(&self) -> String {
@@ -1695,8 +1641,368 @@ impl RgbService {
         }
         snap.to_string()
     }
+    async fn set_zone_count_override(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        zone_count: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
 
-    async fn set_zone_count_override(&self, zone_count: i32) -> String {
+        Ok(self.set_zone_count_override_inner(zone_count).await)
+    }
+    async fn set_hw_effects(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.set_hw_effects_inner(enabled).await)
+    }
+    async fn set_win_lock(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        locked: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.set_win_lock_inner(locked).await)
+    }
+    async fn start_lamp_calibration(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.start_lamp_calibration_inner().await)
+    }
+    async fn stop_lamp_calibration(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.stop_lamp_calibration_inner().await)
+    }
+
+    async fn get_lamp_map(&self) -> String {
+        let g = self.inner.lock().await;
+        g.hid_per_key.lamp_map_json()
+    }
+    async fn set_lamp_colors(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        colors_json: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.set_lamp_colors_inner(colors_json).await)
+    }
+    async fn test_single_key(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        index: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.test_single_key_inner(index).await)
+    }
+    async fn set_per_key_colors(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        colors_json: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.set_per_key_colors_inner(colors_json).await)
+    }
+    async fn start_per_key_wizard(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.start_per_key_wizard_inner().await)
+    }
+    async fn light_key_index(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        index: u32,
+        hex_color: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.light_key_index_inner(index, hex_color).await)
+    }
+    async fn record_key_mapping(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        index: u32,
+        key_name: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.record_key_mapping_inner(index, key_name).await)
+    }
+
+    async fn export_keymap_report(&self) -> String {
+        let wizard = self.inner.lock().await.wizard.clone();
+        wizard.export_keymap().await
+    }
+    async fn save_per_key_map(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        map_json: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change keyboard lighting",
+        )
+        .await?;
+
+        Ok(self.save_per_key_map_inner(map_json).await)
+    }
+
+    async fn ping(&self) -> String {
+        "OK".to_string()
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl RgbService {
+    pub(crate) async fn set_color_inner(&self, zone_val: i32, hex_color: String) -> String {
+        let hex = hex_color.trim_start_matches('#').to_uppercase();
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return "FAIL".to_string();
+        }
+        if zone_val != 8 && !(0..17).contains(&zone_val) {
+            return "FAIL".to_string();
+        }
+        {
+            let mut g = self.inner.lock().await;
+            if g.config.mode == "per_key_custom" {
+                g.config.mode = "static".to_string();
+            }
+            g.config.power = true;
+            g.desktop_off = false;
+            g.config.hw_effects = false;
+            if g.config.colors.len() < 17 {
+                g.config.colors.resize(17, "0099ED".to_string());
+            }
+            if zone_val == 8 {
+                for slot in g.config.colors.iter_mut().take(8) {
+                    *slot = hex.clone();
+                }
+            } else {
+                g.config.colors[zone_val as usize] = hex.clone();
+            }
+            g.dirty_state = true;
+            g.dirty_save = true;
+            g.last_save_request = Some(std::time::Instant::now());
+        }
+
+        self.wakeup.notify_one();
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_mode_inner(&self, mode_str: String, speed_val: i32) -> String {
+        if !VALID_MODES.contains(&mode_str.as_str()) {
+            return "FAIL".to_string();
+        }
+        {
+            let mut g = self.inner.lock().await;
+            let new_speed = (speed_val as u32).clamp(1, 100);
+            let speed_only = is_speed_only_update(
+                &g.config.mode,
+                &mode_str,
+                g.config.power,
+                g.config.hw_effects,
+                g.hw.is_new_driver,
+            );
+            if speed_only {
+                g.config.speed = new_speed;
+            } else {
+                g.config.mode = mode_str;
+                g.config.speed = new_speed;
+                g.config.power = true;
+                g.desktop_off = false;
+                g.dirty_state = true;
+            }
+            g.dirty_save = true;
+            g.last_save_request = Some(std::time::Instant::now());
+        }
+
+        self.wakeup.notify_one();
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_global_inner(
+        &self,
+        power_val: bool,
+        brightness_val: i32,
+        direction_str: String,
+    ) -> String {
+        if !VALID_DIRECTIONS.contains(&direction_str.as_str()) {
+            return "FAIL".to_string();
+        }
+        let Some(brightness) = brightness_percent(brightness_val) else {
+            return "FAIL".to_string();
+        };
+        {
+            let mut g = self.inner.lock().await;
+            g.config.power = power_val;
+            g.desktop_off = false;
+            g.config.brightness = brightness;
+            g.config.direction = direction_str;
+            g.dirty_state = true;
+            g.dirty_save = true;
+            g.last_save_request = Some(std::time::Instant::now());
+        }
+
+        self.wakeup.notify_one();
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_lightbar_color_inner(
+        &self,
+        zone_val: i32,
+        hex_color: String,
+    ) -> String {
+        let hex = hex_color.trim_start_matches('#').to_uppercase();
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return "FAIL".to_string();
+        }
+        {
+            let mut g = self.inner.lock().await;
+            if g.config.lightbar_colors.len() < 4 {
+                g.config.lightbar_colors.resize(4, "000000".to_string());
+            }
+            if zone_val == 4 {
+                for slot in g.config.lightbar_colors.iter_mut().take(4) {
+                    *slot = hex.clone();
+                }
+            } else if (0..4).contains(&zone_val) {
+                g.config.lightbar_colors[zone_val as usize] = hex;
+            } else {
+                return "FAIL".to_string();
+            }
+            g.config.lightbar_power = true;
+            g.dirty_lightbar = true;
+            g.dirty_save = true;
+            g.last_save_request = Some(std::time::Instant::now());
+        }
+        self.wakeup.notify_one();
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_lightbar_global_inner(
+        &self,
+        power_val: bool,
+        brightness_val: i32,
+        mode_str: String,
+        speed_val: i32,
+    ) -> String {
+        let Some(brightness) = brightness_percent(brightness_val) else {
+            return "FAIL".to_string();
+        };
+        {
+            let mut g = self.inner.lock().await;
+            g.config.lightbar_power = power_val;
+            g.config.lightbar_brightness = brightness;
+            g.config.lightbar_mode = mode_str;
+            // Clamp before the cast: a negative i32 would wrap to a huge u32.
+            g.config.lightbar_speed = speed_val.clamp(1, 100) as u32;
+            g.dirty_lightbar = true;
+            g.dirty_save = true;
+            g.last_save_request = Some(std::time::Instant::now());
+        }
+        self.wakeup.notify_one();
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_zone_count_override_inner(&self, zone_count: i32) -> String {
         let normalized = match zone_count {
             0 => None,
             1 => Some(1),
@@ -1720,7 +2026,7 @@ impl RgbService {
         "OK".to_string()
     }
 
-    async fn set_hw_effects(&self, enabled: bool) -> String {
+    pub(crate) async fn set_hw_effects_inner(&self, enabled: bool) -> String {
         {
             let mut g = self.inner.lock().await;
             g.config.hw_effects = enabled;
@@ -1733,7 +2039,7 @@ impl RgbService {
         "OK".to_string()
     }
 
-    async fn set_win_lock(&self, locked: bool) -> String {
+    pub(crate) async fn set_win_lock_inner(&self, locked: bool) -> String {
         let mut g = self.inner.lock().await;
         g.config.win_lock = locked;
         g.hw.write_win_lock(locked);
@@ -1742,7 +2048,7 @@ impl RgbService {
         "OK".to_string()
     }
 
-    async fn start_lamp_calibration(&self) -> String {
+    pub(crate) async fn start_lamp_calibration_inner(&self) -> String {
         let mut g = self.inner.lock().await;
         if g.hid_per_key.lamp_array_count() == 0 {
             return "FAIL: no HID LampArray".to_string();
@@ -1759,7 +2065,7 @@ impl RgbService {
         .to_string()
     }
 
-    async fn stop_lamp_calibration(&self) -> String {
+    pub(crate) async fn stop_lamp_calibration_inner(&self) -> String {
         {
             let mut g = self.inner.lock().await;
             g.calibrating = false;
@@ -1770,12 +2076,7 @@ impl RgbService {
         "OK".to_string()
     }
 
-    async fn get_lamp_map(&self) -> String {
-        let g = self.inner.lock().await;
-        g.hid_per_key.lamp_map_json()
-    }
-
-    async fn set_lamp_colors(&self, colors_json: String) -> String {
+    pub(crate) async fn set_lamp_colors_inner(&self, colors_json: String) -> String {
         let Ok(colors) = serde_json::from_str::<Vec<String>>(&colors_json) else {
             return "FAIL: invalid JSON".to_string();
         };
@@ -1797,7 +2098,7 @@ impl RgbService {
         }
     }
 
-    async fn test_single_key(&self, index: i32) -> String {
+    pub(crate) async fn test_single_key_inner(&self, index: i32) -> String {
         info!("TestSingleKey: index={}", index);
         let g = self.inner.lock().await;
         if g.hid_per_key.is_available() && g.hid_per_key.test_single_key(index as usize, 255, 0, 0)
@@ -1807,7 +2108,7 @@ impl RgbService {
         "FAIL".to_string()
     }
 
-    async fn set_per_key_colors(&self, colors_json: String) -> String {
+    pub(crate) async fn set_per_key_colors_inner(&self, colors_json: String) -> String {
         let parsed: Result<Vec<String>, _> = serde_json::from_str(&colors_json);
         let colors = match parsed {
             Ok(c) => c,
@@ -1863,27 +2164,22 @@ impl RgbService {
         "OK".to_string()
     }
 
-    async fn start_per_key_wizard(&self) -> String {
+    pub(crate) async fn start_per_key_wizard_inner(&self) -> String {
         let wizard = self.inner.lock().await.wizard.clone();
         wizard.start_wizard().await
     }
 
-    async fn light_key_index(&self, index: u32, hex_color: String) -> String {
+    pub(crate) async fn light_key_index_inner(&self, index: u32, hex_color: String) -> String {
         let wizard = self.inner.lock().await.wizard.clone();
         wizard.light_key_index(index as usize, &hex_color).await
     }
 
-    async fn record_key_mapping(&self, index: u32, key_name: String) -> String {
+    pub(crate) async fn record_key_mapping_inner(&self, index: u32, key_name: String) -> String {
         let wizard = self.inner.lock().await.wizard.clone();
         wizard.record_key_mapping(index as usize, &key_name).await
     }
 
-    async fn export_keymap_report(&self) -> String {
-        let wizard = self.inner.lock().await.wizard.clone();
-        wizard.export_keymap().await
-    }
-
-    async fn save_per_key_map(&self, map_json: String) -> String {
+    pub(crate) async fn save_per_key_map_inner(&self, map_json: String) -> String {
         if serde_json::from_str::<serde_json::Value>(&map_json).is_err() {
             warn!("SavePerKeyMap: invalid JSON");
             return "FAIL".to_string();
@@ -1901,10 +2197,6 @@ impl RgbService {
                 "FAIL".to_string()
             }
         }
-    }
-
-    async fn ping(&self) -> String {
-        "OK".to_string()
     }
 }
 
@@ -2383,7 +2675,7 @@ mod regression_rgb {
             wakeup: Arc::new(tokio::sync::Notify::new()),
         };
 
-        assert_eq!(svc.set_mode("wave".to_string(), 85).await, "OK");
+        assert_eq!(svc.set_mode_inner("wave".to_string(), 85).await, "OK");
         {
             let g = inner.lock().await;
             assert_eq!(g.config.speed, 85);
@@ -2394,7 +2686,7 @@ mod regression_rgb {
             assert!(g.dirty_save);
         }
 
-        assert_eq!(svc.set_mode("rainbow".to_string(), 40).await, "OK");
+        assert_eq!(svc.set_mode_inner("rainbow".to_string(), 40).await, "OK");
         {
             let g = inner.lock().await;
             assert_eq!(g.config.mode, "rainbow");

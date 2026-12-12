@@ -38,6 +38,7 @@ package() {
   mkdir -p "$pkgdir/usr/libexec/omen-space"
   mkdir -p "$pkgdir/etc/omen-space"
   mkdir -p "$pkgdir/etc/dbus-1/system.d"
+  mkdir -p "$pkgdir/usr/share/polkit-1/actions"
   mkdir -p "$pkgdir/usr/lib/systemd/system"
   mkdir -p "$pkgdir/usr/lib/sysusers.d"
   mkdir -p "$pkgdir/usr/lib/udev/rules.d"
@@ -60,6 +61,7 @@ package() {
 
   # System configuration files
   cp data/org.hp.omen.conf "$pkgdir/etc/dbus-1/system.d/"
+  cp data/org.hp.omen.policy "$pkgdir/usr/share/polkit-1/actions/"
   cp data/omen-space-daemon.service "$pkgdir/usr/lib/systemd/system/"
   cp data/sysusers.d/omen-space.conf "$pkgdir/usr/lib/sysusers.d/"
   cp data/99-omen-space.rules "$pkgdir/usr/lib/udev/rules.d/"

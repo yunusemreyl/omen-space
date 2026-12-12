@@ -519,7 +519,73 @@ impl RyzenService {
 
 #[interface(name = "org.hp.omen.Ryzen")]
 impl RyzenService {
-    async fn set_limits(&self, stapm: u32, fast: u32, slow: u32, tctl: u32) -> String {
+    async fn set_limits(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        stapm: u32,
+        fast: u32,
+        slow: u32,
+        tctl: u32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change CPU power limits",
+        )
+        .await?;
+        Ok(self.set_limits_inner(stapm, fast, slow, tctl).await)
+    }
+    async fn set_curve_optimizer(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        all_core_co: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change CPU voltage offsets",
+        )
+        .await?;
+
+        Ok(self.set_curve_optimizer_inner(all_core_co).await)
+    }
+
+    async fn get_state(&self) -> String {
+        let cfg = self.config.lock().await.clone();
+        let available = self.family != RyzenFamily::Unknown;
+
+        // Quick SMN read check to see if PCI access works
+        let root_access = smn_read(0).is_some();
+
+        serde_json::json!({
+            "available": available,
+            "root_access": root_access,
+            "family_str": format!("{:?}", self.family),
+            "stapm_limit": cfg.stapm_limit,
+            "fast_limit":  cfg.fast_limit,
+            "slow_limit":  cfg.slow_limit,
+            "tctl_temp":   cfg.tctl_temp,
+            "all_core_co": cfg.all_core_co,
+        })
+        .to_string()
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl RyzenService {
+    pub(crate) async fn set_limits_inner(
+        &self,
+        stapm: u32,
+        fast: u32,
+        slow: u32,
+        tctl: u32,
+    ) -> String {
         if self.family == RyzenFamily::Unknown {
             warn!("SetLimits: No supported AMD Ryzen CPU.");
             return "FAIL".to_string();
@@ -553,7 +619,7 @@ impl RyzenService {
         "OK".to_string()
     }
 
-    async fn set_curve_optimizer(&self, all_core_co: i32) -> String {
+    pub(crate) async fn set_curve_optimizer_inner(&self, all_core_co: i32) -> String {
         if self.family == RyzenFamily::Unknown {
             warn!("SetCurveOptimizer: No supported AMD Ryzen CPU.");
             return "FAIL".to_string();
@@ -569,25 +635,5 @@ impl RyzenService {
 
         info!("RyzenService: Curve Optimizer applied (all-core: {})", co);
         "OK".to_string()
-    }
-
-    async fn get_state(&self) -> String {
-        let cfg = self.config.lock().await.clone();
-        let available = self.family != RyzenFamily::Unknown;
-
-        // Quick SMN read check to see if PCI access works
-        let root_access = smn_read(0).is_some();
-
-        serde_json::json!({
-            "available": available,
-            "root_access": root_access,
-            "family_str": format!("{:?}", self.family),
-            "stapm_limit": cfg.stapm_limit,
-            "fast_limit":  cfg.fast_limit,
-            "slow_limit":  cfg.slow_limit,
-            "tctl_temp":   cfg.tctl_temp,
-            "all_core_co": cfg.all_core_co,
-        })
-        .to_string()
     }
 }
