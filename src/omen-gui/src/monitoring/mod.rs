@@ -1749,3 +1749,35 @@ pub fn build_monitor_page() -> gtk::Box {
 
     page
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dGPU kept awake by an external display is sampled at near-zero load. It must show its
+    /// temperature and power, not "Idle".
+    #[test]
+    fn sampled_low_load_gpu_is_not_idle() {
+        let stats = SystemStats {
+            gpu_sample_state: GpuSampleState::Active,
+            gpu_temp: 46,
+            gpu_pwr: 7.5,
+            gpu_load: 0.0,
+            ..Default::default()
+        };
+        assert!(!gpu_is_idle(&stats));
+        assert_eq!(format_gpu_power(&stats), "7.5 W");
+    }
+
+    #[test]
+    fn deferred_and_suspended_gpu_are_idle() {
+        for state in [GpuSampleState::Deferred, GpuSampleState::Suspended] {
+            let stats = SystemStats {
+                gpu_sample_state: state,
+                gpu_pwr: -2.0,
+                ..Default::default()
+            };
+            assert!(gpu_is_idle(&stats));
+        }
+    }
+}
