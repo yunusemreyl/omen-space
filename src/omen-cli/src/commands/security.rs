@@ -19,6 +19,7 @@ pub enum SecurityCommand {
 
 fn title(id: &str) -> &str {
     match id {
+        "authorization" => "Authorization",
         "secure_boot" => "Secure Boot",
         "module_signing" => "OMEN Space modules",
         "tpm" => "TPM",

@@ -509,6 +509,34 @@ fn check_firewall() -> SecurityCheck {
 
 // ── Service ──────────────────────────────────────────────────────────────────
 
+/// OMEN Space's own authorization (step 2): is polkit there to ask for a
+/// password before sensitive changes?
+pub(crate) fn authorization_check(enforced: bool, polkit: bool) -> SecurityCheck {
+    let details = vec![
+        "Sensitive (administrator password): CPU voltage and temperature limit, power limits, \
+         thermal protection, GPU mode, keyboard fixes, settings import, updates"
+            .to_string(),
+        "Everyday (allowed for the active local session): profiles, fans, lighting, \
+         battery care, Network Booster, app profiles"
+            .to_string(),
+    ];
+    match (enforced, polkit) {
+        (true, true) => check("authorization", SecurityLevel::Ok, "polkit", details),
+        (true, false) => check(
+            "authorization",
+            SecurityLevel::Warn,
+            "polkit not running",
+            details,
+        ),
+        (false, _) => check(
+            "authorization",
+            SecurityLevel::Info,
+            "Development (session bus)",
+            vec![],
+        ),
+    }
+}
+
 /// Local checks, in display order (`firmware` is inserted from the cache).
 fn local_checks(root: &Path) -> Vec<SecurityCheck> {
     let sb = check_secure_boot(root);
@@ -545,10 +573,16 @@ impl SecurityService {
         Self::default()
     }
 
-    async fn status(&self) -> SecurityStatus {
-        let mut checks = tokio::task::spawn_blocking(|| local_checks(Path::new("/")))
-            .await
-            .unwrap_or_default();
+    async fn status(&self, conn: &zbus::Connection) -> SecurityStatus {
+        let mut checks = vec![authorization_check(
+            crate::authz::is_enforced(),
+            crate::authz::polkit_available(conn).await,
+        )];
+        checks.extend(
+            tokio::task::spawn_blocking(|| local_checks(Path::new("/")))
+                .await
+                .unwrap_or_default(),
+        );
         let cache = self.online.lock().await;
         let fw = cache.firmware.clone().unwrap_or_else(|| {
             check(
@@ -574,12 +608,12 @@ impl SecurityService {
 #[interface(name = "org.hp.omen.Security")]
 impl SecurityService {
     /// JSON `SecurityStatus` (local checks + cached online ones).
-    async fn get_status(&self) -> String {
-        serde_json::to_string(&self.status().await).unwrap_or_else(|_| "{}".to_string())
+    async fn get_status(&self, #[zbus(connection)] conn: &zbus::Connection) -> String {
+        serde_json::to_string(&self.status(conn).await).unwrap_or_else(|_| "{}".to_string())
     }
 
     /// Refresh the online checks, then return the full status JSON.
-    async fn check_online(&self) -> String {
+    async fn check_online(&self, #[zbus(connection)] conn: &zbus::Connection) -> String {
         let fw = tokio::task::spawn_blocking(check_firmware_online)
             .await
             .unwrap_or_else(|_| check("firmware", SecurityLevel::Unknown, "", vec![]));
@@ -592,7 +626,7 @@ impl SecurityService {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
         }
-        self.get_status().await
+        self.get_status(conn).await
     }
 }
 
@@ -709,6 +743,13 @@ mod tests {
         assert_eq!(strip_subvol("/dev/mapper/root"), "/dev/mapper/root");
         assert!(lsblk_has_crypt("crypt\npart\ndisk\n"));
         assert!(!lsblk_has_crypt("part\ndisk\n"));
+    }
+
+    #[test]
+    fn authorization_row() {
+        assert_eq!(authorization_check(true, true).level, SecurityLevel::Ok);
+        assert_eq!(authorization_check(true, false).level, SecurityLevel::Warn);
+        assert_eq!(authorization_check(false, true).level, SecurityLevel::Info);
     }
 
     #[test]

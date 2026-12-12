@@ -24,6 +24,14 @@ PrivateNetwork=false
 ProtectKernelModules=false
 ProtectControlGroups=true
 RestrictNamespaces=true
+# Security tab step 2: low-risk additions. ProtectClock/ProtectKernelLogs/
+# ProtectKernelModules/SystemCallFilter are deliberately not used: the daemon
+# needs /dev/cpu/*/msr, hidraw and /dev/nvidia* (ProtectClock would close the
+# device policy), reads dmesg for diagnostics, and runs modprobe.
+ProtectHostname=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 
 
 # Allow /sys writes for unprivileged fan/power control via udev rules

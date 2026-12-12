@@ -405,7 +405,7 @@ impl UndervoltService {
         ) {
             return;
         }
-        let result = self.set_tcc_offset(saved).await;
+        let result = self.set_tcc_offset_inner(saved).await;
         if result == "OK" {
             info!("Undervolt: restored saved TCC offset {}°C", saved);
         } else {
@@ -539,7 +539,160 @@ impl UndervoltService {
 impl UndervoltService {
     /// SetOffset(plane, offset_mv) — write voltage offset to Intel MSR 0x150.
     /// Mirrors Python intel_undervolt.set_offset().
-    async fn set_offset(&self, plane: String, offset_mv: i32) -> String {
+    async fn set_offset(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        plane: String,
+        offset_mv: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change CPU voltage offsets",
+        )
+        .await?;
+        Ok(self.set_offset_inner(plane, offset_mv).await)
+    }
+
+    /// SetTccOffset(val) — write Intel TCC (thermal throttle) offset to native sysfs or MSR 0x1a2,
+    /// or AMD RyzenAdj `--tctl-temp` relative to detected TjMax.
+    async fn set_tcc_offset(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        val: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change the CPU temperature limit",
+        )
+        .await?;
+        Ok(self.set_tcc_offset_inner(val).await)
+    }
+
+    /// GetState — returns persisted offsets and live MSR reads if available.
+    async fn get_state(&self) -> String {
+        let cfg = self.config.lock().await.clone();
+        let external = self.detect_external_controller();
+        let mut warning = None;
+        if let Some(ref ext) = external {
+            warning = Some(format!(
+                "External controller detected: {}. This may conflict with Omen Space.",
+                ext
+            ));
+        }
+        if self.is_amd && !self.available {
+            warning = Some("RyzenAdj is not installed. Please install ryzenadj to use AMD Undervolting & Power Limits.".to_string());
+        }
+
+        let (tj_max, hw_tcc_offset, tcc_locked) = self.live_tj_max();
+        let effective_tcc = hw_tcc_offset.unwrap_or(cfg.tcc_offset);
+        let bounds = self.resolve_bounds(
+            tj_max,
+            cfg.offsets.get("core").copied(),
+            cfg.offsets.get("cache").copied(),
+            Some(effective_tcc),
+        );
+
+        let json = serde_json::json!({
+            "available": self.available,
+            "is_amd": self.is_amd,
+            "voltage_locked": self.voltage_locked,
+            "offsets": cfg.offsets,
+            "core_min": bounds.core_min,
+            "core_max": bounds.core_max,
+            "core_step": bounds.core_step,
+            "cache_min": bounds.cache_min,
+            "cache_max": bounds.cache_max,
+            "cache_step": bounds.cache_step,
+            "co_supported": bounds.co_supported,
+            "tcc_offset": effective_tcc,
+            "saved_tcc_offset": cfg.tcc_offset,
+            "hw_tcc_offset": hw_tcc_offset,
+            "tcc_locked": tcc_locked,
+            "tcc_min": bounds.tcc_min,
+            "tcc_max": bounds.tcc_max,
+            "tj_max": bounds.tj_max,
+            "limits_source": bounds.source,
+            "external_controller": external,
+            "warning": warning,
+        });
+        json.to_string()
+    }
+
+    /// ReadOffsets — live read of all plane offsets from MSR 0x150.
+    async fn read_offsets(&self) -> String {
+        if !self.available {
+            return serde_json::json!({ "error": "MSR/Ryzenadj not available" }).to_string();
+        }
+        let mut result = serde_json::Map::new();
+        if self.is_amd {
+            let cfg = self.config.lock().await.clone();
+            for (plane, &val) in &cfg.offsets {
+                result.insert(plane.to_string(), (val as f64).into());
+            }
+            let (tj_max, _, _) = self.live_tj_max();
+            result.insert(
+                "tcc_target_c".into(),
+                ((tj_max - cfg.tcc_offset).max(0) as u64).into(),
+            );
+        } else {
+            if !self.voltage_locked {
+                for (plane, idx) in &[
+                    ("core", PLANE_CORE),
+                    ("gpu", PLANE_GPU),
+                    ("cache", PLANE_CACHE),
+                    ("uncore", PLANE_UNCORE),
+                ] {
+                    let read_req = pack_offset_read(*idx);
+                    if write_msr(read_req, MSR_VOLTAGE_OFFSETS) {
+                        if let Some(resp) = read_msr(MSR_VOLTAGE_OFFSETS, 0) {
+                            let mv = unpack_offset(resp);
+                            result.insert(plane.to_string(), mv.into());
+                        }
+                    }
+                }
+            }
+            let (tj_max, hw_off, locked) = read_intel_tcc_hw();
+            let off = hw_off.unwrap_or(0);
+            result.insert("tj_max_c".into(), (tj_max as i64).into());
+            result.insert("tcc_offset_c".into(), (off as i64).into());
+            result.insert("tcc_locked".into(), locked.into());
+            result.insert("tcc_target_c".into(), ((tj_max - off).max(0) as u64).into());
+        }
+        serde_json::Value::Object(result).to_string()
+    }
+
+    async fn ping(&self) -> String {
+        "OK".to_string()
+    }
+
+    /// Confirm the undervolt settings so they are not reset on next boot
+    async fn confirm(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "confirm voltage offsets",
+        )
+        .await?;
+        Ok(self.confirm_inner().await)
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl UndervoltService {
+    pub(crate) async fn set_offset_inner(&self, plane: String, offset_mv: i32) -> String {
         let Some(idx) = plane_index(&plane) else {
             warn!("SetOffset: unknown plane '{}'", plane);
             return "FAIL".to_string();
@@ -630,9 +783,7 @@ impl UndervoltService {
         "OK".to_string()
     }
 
-    /// SetTccOffset(val) — write Intel TCC (thermal throttle) offset to native sysfs or MSR 0x1a2,
-    /// or AMD RyzenAdj `--tctl-temp` relative to detected TjMax.
-    async fn set_tcc_offset(&self, val: i32) -> String {
+    pub(crate) async fn set_tcc_offset_inner(&self, val: i32) -> String {
         if !self.available {
             return "FAIL: TCC offset interface unavailable".to_string();
         }
@@ -749,105 +900,7 @@ impl UndervoltService {
         "OK".to_string()
     }
 
-    /// GetState — returns persisted offsets and live MSR reads if available.
-    async fn get_state(&self) -> String {
-        let cfg = self.config.lock().await.clone();
-        let external = self.detect_external_controller();
-        let mut warning = None;
-        if let Some(ref ext) = external {
-            warning = Some(format!(
-                "External controller detected: {}. This may conflict with Omen Space.",
-                ext
-            ));
-        }
-        if self.is_amd && !self.available {
-            warning = Some("RyzenAdj is not installed. Please install ryzenadj to use AMD Undervolting & Power Limits.".to_string());
-        }
-
-        let (tj_max, hw_tcc_offset, tcc_locked) = self.live_tj_max();
-        let effective_tcc = hw_tcc_offset.unwrap_or(cfg.tcc_offset);
-        let bounds = self.resolve_bounds(
-            tj_max,
-            cfg.offsets.get("core").copied(),
-            cfg.offsets.get("cache").copied(),
-            Some(effective_tcc),
-        );
-
-        let json = serde_json::json!({
-            "available": self.available,
-            "is_amd": self.is_amd,
-            "voltage_locked": self.voltage_locked,
-            "offsets": cfg.offsets,
-            "core_min": bounds.core_min,
-            "core_max": bounds.core_max,
-            "core_step": bounds.core_step,
-            "cache_min": bounds.cache_min,
-            "cache_max": bounds.cache_max,
-            "cache_step": bounds.cache_step,
-            "co_supported": bounds.co_supported,
-            "tcc_offset": effective_tcc,
-            "saved_tcc_offset": cfg.tcc_offset,
-            "hw_tcc_offset": hw_tcc_offset,
-            "tcc_locked": tcc_locked,
-            "tcc_min": bounds.tcc_min,
-            "tcc_max": bounds.tcc_max,
-            "tj_max": bounds.tj_max,
-            "limits_source": bounds.source,
-            "external_controller": external,
-            "warning": warning,
-        });
-        json.to_string()
-    }
-
-    /// ReadOffsets — live read of all plane offsets from MSR 0x150.
-    async fn read_offsets(&self) -> String {
-        if !self.available {
-            return serde_json::json!({ "error": "MSR/Ryzenadj not available" }).to_string();
-        }
-        let mut result = serde_json::Map::new();
-        if self.is_amd {
-            let cfg = self.config.lock().await.clone();
-            for (plane, &val) in &cfg.offsets {
-                result.insert(plane.to_string(), (val as f64).into());
-            }
-            let (tj_max, _, _) = self.live_tj_max();
-            result.insert(
-                "tcc_target_c".into(),
-                ((tj_max - cfg.tcc_offset).max(0) as u64).into(),
-            );
-        } else {
-            if !self.voltage_locked {
-                for (plane, idx) in &[
-                    ("core", PLANE_CORE),
-                    ("gpu", PLANE_GPU),
-                    ("cache", PLANE_CACHE),
-                    ("uncore", PLANE_UNCORE),
-                ] {
-                    let read_req = pack_offset_read(*idx);
-                    if write_msr(read_req, MSR_VOLTAGE_OFFSETS) {
-                        if let Some(resp) = read_msr(MSR_VOLTAGE_OFFSETS, 0) {
-                            let mv = unpack_offset(resp);
-                            result.insert(plane.to_string(), mv.into());
-                        }
-                    }
-                }
-            }
-            let (tj_max, hw_off, locked) = read_intel_tcc_hw();
-            let off = hw_off.unwrap_or(0);
-            result.insert("tj_max_c".into(), (tj_max as i64).into());
-            result.insert("tcc_offset_c".into(), (off as i64).into());
-            result.insert("tcc_locked".into(), locked.into());
-            result.insert("tcc_target_c".into(), ((tj_max - off).max(0) as u64).into());
-        }
-        serde_json::Value::Object(result).to_string()
-    }
-
-    async fn ping(&self) -> String {
-        "OK".to_string()
-    }
-
-    /// Confirm the undervolt settings so they are not reset on next boot
-    async fn confirm(&self) -> String {
+    pub(crate) async fn confirm_inner(&self) -> String {
         let mut cfg = self.config.lock().await;
         if cfg.pending_confirmation {
             cfg.pending_confirmation = false;
