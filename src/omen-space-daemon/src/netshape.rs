@@ -19,6 +19,7 @@
 //!   itself as unavailable.
 
 use log::{info, warn};
+use omen_types::ShapingStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -308,33 +309,6 @@ fn save_state(state: Option<&AppliedState>) {
             let _ = std::fs::remove_file(STATE_PATH);
         }
     }
-}
-
-/// Status reported over D-Bus.
-#[derive(Debug, Clone, Serialize, Default, PartialEq)]
-pub struct ShapingStatus {
-    pub enabled: bool,
-    pub download_mbit: u32,
-    pub upload_mbit: u32,
-    /// Shaping is in place on `device`.
-    pub active: bool,
-    pub device: Option<String>,
-    pub error: Option<String>,
-    /// Enabled, but no default route yet (booting / offline). Not an error.
-    pub waiting_for_network: bool,
-    pub tools_available: bool,
-    pub game_priority: bool,
-    /// Users with prioritised games running right now.
-    pub games_running: u32,
-    pub game_error: Option<String>,
-    pub app_monitor: bool,
-    pub dual_force: bool,
-    /// Dual Force is routing right now: games via `dual_wired`, the rest via
-    /// `dual_wireless`.
-    pub dual_active: bool,
-    pub dual_wired: Option<String>,
-    pub dual_wireless: Option<String>,
-    pub dual_error: Option<String>,
 }
 
 pub struct Shaper {
