@@ -1602,38 +1602,155 @@ impl PowerService {
         });
         json.to_string()
     }
+    async fn set_ac_auto_switch(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change power settings",
+        )
+        .await?;
 
-    async fn set_ac_auto_switch(&self, enabled: bool) -> String {
-        self.set_ac_auto_switch_enabled(enabled).await;
-        "OK".to_string()
+        Ok(self.set_ac_auto_switch_inner(enabled).await)
     }
+    async fn set_system_power_sync(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change power settings",
+        )
+        .await?;
 
-    async fn set_system_power_sync(&self, enabled: bool) -> String {
-        self.set_system_power_sync_enabled(enabled).await;
-        "OK".to_string()
+        Ok(self.set_system_power_sync_inner(enabled).await)
     }
 
     /// SetPowerProfile — applies and verifies hardware profile, returning a D-Bus
     /// error (`Failed`) whenever firmware rejects or ignores the write (#396).
-    async fn set_power_profile(&self, profile: String) -> zbus::fdo::Result<String> {
-        match self.set_profile_result(&profile, true).await {
-            Ok(()) => Ok("OK".to_string()),
-            Err(err_msg) => {
-                let is_tr = std::env::var("LANG").unwrap_or_default().starts_with("tr");
-                let title = if is_tr {
-                    "Güç Profili Değiştirilemedi"
-                } else {
-                    "Failed to Change Power Profile"
-                };
-                warn!("{}", err_msg);
-                crate::notifier::DesktopNotifier::notify_error(title, &err_msg).await;
-                Err(zbus::fdo::Error::Failed(err_msg))
-            }
-        }
+    async fn set_power_profile(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        profile: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change the performance profile",
+        )
+        .await?;
+        self.set_power_profile_inner(profile).await
     }
 
     /// SetPowerLimits — mirrors Python SetPowerLimits(enabled, pl1, pl2).
-    async fn set_power_limits(&self, enabled: bool, pl1: i32, pl2: i32) -> String {
+    async fn set_power_limits(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+        pl1: i32,
+        pl2: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change CPU power limits",
+        )
+        .await?;
+        Ok(self.set_power_limits_inner(enabled, pl1, pl2).await)
+    }
+
+    /// SetUndervolt — mirrors Python SetUndervolt(mv).
+    /// Saves to config; actual MSR write done by undervolt.rs.
+    async fn set_undervolt(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        mv: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change the undervolt setting",
+        )
+        .await?;
+        Ok(self.set_undervolt_inner(mv).await)
+    }
+
+    /// SetTccOffset — mirrors Python SetTccOffset(val).
+    async fn set_tcc_offset(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        val: i32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change the CPU temperature limit",
+        )
+        .await?;
+        Ok(self.set_tcc_offset_inner(val).await)
+    }
+
+    /// SetAppProfilesEnabled — mirrors Python SetAppProfilesEnabled(enabled).
+    async fn set_app_profiles_enabled(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change app profiles",
+        )
+        .await?;
+        Ok(self.set_app_profiles_enabled_inner(enabled).await)
+    }
+
+    /// SetAppProfiles — mirrors Python SetAppProfiles(profiles_json).
+    async fn set_app_profiles(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        profiles_json: String,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change app profiles",
+        )
+        .await?;
+        Ok(self.set_app_profiles_inner(profiles_json).await)
+    }
+
+    async fn ping(&self) -> String {
+        "OK".to_string()
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl PowerService {
+    pub(crate) async fn set_power_limits_inner(&self, enabled: bool, pl1: i32, pl2: i32) -> String {
         let (target_pl1, target_pl2) = if enabled {
             let live_pl = if self.sysfs_paths.acpi_platform_profile
                 == Path::new("/sys/firmware/acpi/platform_profile")
@@ -1690,9 +1807,7 @@ impl PowerService {
         "OK".to_string()
     }
 
-    /// SetUndervolt — mirrors Python SetUndervolt(mv).
-    /// Saves to config; actual MSR write done by undervolt.rs.
-    async fn set_undervolt(&self, mv: i32) -> String {
+    pub(crate) async fn set_undervolt_inner(&self, mv: i32) -> String {
         let mv = mv.clamp(-250, 250);
         let mut cfg = self.config.lock().await;
         cfg.undervolt_mv = mv;
@@ -1704,8 +1819,7 @@ impl PowerService {
         "OK".to_string()
     }
 
-    /// SetTccOffset — mirrors Python SetTccOffset(val).
-    async fn set_tcc_offset(&self, val: i32) -> String {
+    pub(crate) async fn set_tcc_offset_inner(&self, val: i32) -> String {
         let val = val.clamp(0, 15);
         let mut cfg = self.config.lock().await;
         cfg.tcc_offset = val;
@@ -1714,8 +1828,37 @@ impl PowerService {
         "OK".to_string()
     }
 
-    /// SetAppProfilesEnabled — mirrors Python SetAppProfilesEnabled(enabled).
-    async fn set_app_profiles_enabled(&self, enabled: bool) -> String {
+    pub(crate) async fn set_ac_auto_switch_inner(&self, enabled: bool) -> String {
+        self.set_ac_auto_switch_enabled(enabled).await;
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_system_power_sync_inner(&self, enabled: bool) -> String {
+        self.set_system_power_sync_enabled(enabled).await;
+        "OK".to_string()
+    }
+
+    pub(crate) async fn set_power_profile_inner(
+        &self,
+        profile: String,
+    ) -> zbus::fdo::Result<String> {
+        match self.set_profile_result(&profile, true).await {
+            Ok(()) => Ok("OK".to_string()),
+            Err(err_msg) => {
+                let is_tr = std::env::var("LANG").unwrap_or_default().starts_with("tr");
+                let title = if is_tr {
+                    "Güç Profili Değiştirilemedi"
+                } else {
+                    "Failed to Change Power Profile"
+                };
+                warn!("{}", err_msg);
+                crate::notifier::DesktopNotifier::notify_error(title, &err_msg).await;
+                Err(zbus::fdo::Error::Failed(err_msg))
+            }
+        }
+    }
+
+    pub(crate) async fn set_app_profiles_enabled_inner(&self, enabled: bool) -> String {
         let mut cfg = self.config.lock().await;
         cfg.app_profiles_enabled = enabled;
         cfg.save_to(&self.config_path);
@@ -1723,8 +1866,7 @@ impl PowerService {
         "OK".to_string()
     }
 
-    /// SetAppProfiles — mirrors Python SetAppProfiles(profiles_json).
-    async fn set_app_profiles(&self, profiles_json: String) -> String {
+    pub(crate) async fn set_app_profiles_inner(&self, profiles_json: String) -> String {
         match serde_json::from_str::<HashMap<String, serde_json::Value>>(&profiles_json) {
             Ok(data) => {
                 let mut cfg = self.config.lock().await;
@@ -1738,10 +1880,6 @@ impl PowerService {
                 "FAIL".to_string()
             }
         }
-    }
-
-    async fn ping(&self) -> String {
-        "OK".to_string()
     }
 }
 
@@ -2357,14 +2495,14 @@ pub(crate) mod tests {
         let bounds = svc.resolve_power_bounds(None);
         let too_low = bounds.pl1_min_w as i32 - 1;
         let bad_res = svc
-            .set_power_limits(true, too_low, bounds.pl2_min_w as i32)
+            .set_power_limits_inner(true, too_low, bounds.pl2_min_w as i32)
             .await;
         assert!(bad_res.starts_with("FAIL:"), "got {}", bad_res);
 
         let high_pl1 = bounds.pl1_max_w.min(bounds.pl2_max_w) as i32;
         let low_pl2 = bounds.pl2_min_w as i32;
         if high_pl1 > low_pl2 {
-            let ok_res = svc.set_power_limits(true, high_pl1, low_pl2).await;
+            let ok_res = svc.set_power_limits_inner(true, high_pl1, low_pl2).await;
             assert_eq!(ok_res, "OK");
             let cfg = svc.config.lock().await;
             assert!(cfg.pl_enabled);
@@ -2372,7 +2510,7 @@ pub(crate) mod tests {
             assert_eq!(cfg.pl2_w, high_pl1 as u32);
         }
 
-        let no_base = svc.set_power_limits(false, 45, 80).await;
+        let no_base = svc.set_power_limits_inner(false, 45, 80).await;
         assert!(no_base.starts_with("FAIL:"), "got {}", no_base);
         let _ = std::fs::remove_dir_all(&dir);
     }

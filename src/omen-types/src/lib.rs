@@ -458,7 +458,7 @@ pub enum SecurityLevel {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SecurityCheck {
-    /// Stable id: `secure_boot`, `module_signing`, `tpm`, `lockdown`,
+    /// Stable id: `authorization`, `secure_boot`, `module_signing`, `tpm`, `lockdown`,
     /// `cpu_vulnerabilities`, `bios`, `firmware`, `disk_encryption`, `firewall`.
     pub id: String,
     pub level: SecurityLevel,

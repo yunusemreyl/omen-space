@@ -783,131 +783,77 @@ impl PlatformService {
     }
 
     /// SetKeyboardFixes(prtsc, f1) — mirrors Python SetKeyboardFixes().
-    async fn set_keyboard_fixes(&self, prtsc: bool, f1: bool) -> String {
-        {
-            let mut g = self.inner.lock().await;
-            g.config.prtsc_fix = prtsc;
-            g.config.f1_fix = f1;
-            g.config.save();
-        }
-        write_hwdb_rules(prtsc, f1);
-        info!("SetKeyboardFixes: prtsc={}, f1={}", prtsc, f1);
-        "OK".to_string()
+    async fn set_keyboard_fixes(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        prtsc: bool,
+        f1: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "change keyboard fixes",
+        )
+        .await?;
+        Ok(self.set_keyboard_fixes_inner(prtsc, f1).await)
     }
 
     /// SetBatteryCare(limit) — clamps to [50,100], applies via native sysfs or HP WMI 0x2B limiter.
-    async fn set_battery_care(&self, limit: u32) -> String {
-        let enabled = limit < 100;
-        let stop = if enabled { limit.clamp(50, 95) } else { 100 };
-        let op_guard = self.battery_op_lock.lock().await;
-        {
-            let mut g = self.inner.lock().await;
-            if enabled {
-                g.config.battery_charge_limit = stop;
-                g.config.battery_charge_stop_saved = Some(stop);
-                if g.config.battery_charge_start >= stop {
-                    g.config.battery_charge_start = stop.saturating_sub(5).max(20);
-                }
-            } else {
-                if g.config.battery_charge_limit < 100 {
-                    g.config.battery_charge_stop_saved =
-                        Some(g.config.battery_charge_limit.clamp(50, 95));
-                }
-                g.config.battery_charge_limit = 100;
-            }
-            g.config.battery_charge_bypass = false;
-            if let Ok(mut lim) = self.limiter.lock() {
-                lim.reset_for_reconfigure();
-            }
-            g.config.save();
-        }
-
-        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
-        if backend != crate::battery_limit::BackendKind::None {
-            info!(
-                "Battery care updated: enabled={}, stop={}% (backend={})",
-                enabled,
-                stop,
-                backend.as_str()
-            );
-            "OK".to_string()
-        } else {
-            warn!("Battery charge limiter backend unavailable on this device");
-            "UNSUPPORTED".to_string()
-        }
+    async fn set_battery_care(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        limit: u32,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change battery care",
+        )
+        .await?;
+        Ok(self.set_battery_care_inner(limit).await)
     }
 
     /// SetBatteryLimitConfig(enabled, stop, start, off_hold) — full hysteresis configuration.
     async fn set_battery_limit_config(
         &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         enabled: bool,
         stop: u32,
         start: u32,
         off_hold: bool,
-    ) -> String {
-        let stop_clamped = if enabled { stop.clamp(50, 95) } else { 100 };
-        let op_guard = self.battery_op_lock.lock().await;
-        let (saved_stop, saved_start) = {
-            let mut g = self.inner.lock().await;
-            if enabled {
-                let max_start = stop_clamped.saturating_sub(1).max(20);
-                let start_clamped = start.clamp(20, max_start);
-                g.config.battery_charge_limit = stop_clamped;
-                g.config.battery_charge_stop_saved = Some(stop_clamped);
-                g.config.battery_charge_start = start_clamped;
-            } else {
-                if stop < 100 {
-                    g.config.battery_charge_stop_saved = Some(stop.clamp(50, 95));
-                } else if g.config.battery_charge_limit < 100 {
-                    g.config.battery_charge_stop_saved =
-                        Some(g.config.battery_charge_limit.clamp(50, 95));
-                }
-                g.config.battery_charge_limit = 100;
-                g.config.battery_charge_bypass = false;
-            }
-            g.config.battery_off_hold = off_hold;
-            if let Ok(mut lim) = self.limiter.lock() {
-                lim.reset_for_reconfigure();
-            }
-            g.config.save();
-            (
-                g.config.battery_charge_stop_saved.unwrap_or(80),
-                g.config.battery_charge_start,
-            )
-        };
-        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
-        if backend != crate::battery_limit::BackendKind::None {
-            info!(
-                "SetBatteryLimitConfig: enabled={}, stop={}%, start={}%, off_hold={} (backend={})",
-                enabled,
-                if enabled { stop_clamped } else { saved_stop },
-                saved_start,
-                off_hold,
-                backend.as_str()
-            );
-            "OK".to_string()
-        } else {
-            "UNSUPPORTED".to_string()
-        }
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change battery care",
+        )
+        .await?;
+        Ok(self
+            .set_battery_limit_config_inner(enabled, stop, start, off_hold)
+            .await)
     }
 
     /// SetBatteryBypass(enabled) — temporary one-shot full charge bypass (resets at 100%).
-    async fn set_battery_bypass(&self, enabled: bool) -> String {
-        let op_guard = self.battery_op_lock.lock().await;
-        {
-            let mut g = self.inner.lock().await;
-            g.config.battery_charge_bypass = enabled && g.config.battery_charge_limit < 100;
-            if let Ok(mut lim) = self.limiter.lock() {
-                lim.reset_for_reconfigure();
-            }
-            g.config.save();
-        }
-        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
-        if backend != crate::battery_limit::BackendKind::None {
-            "OK".to_string()
-        } else {
-            "UNSUPPORTED".to_string()
-        }
+    async fn set_battery_bypass(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change battery care",
+        )
+        .await?;
+        Ok(self.set_battery_bypass_inner(enabled).await)
     }
 
     /// GetBatteryLimitState() -> JSON snapshot of backend & hysteresis state.
@@ -952,18 +898,13 @@ impl PlatformService {
     }
 
     /// CleanMemory — mirrors Python CleanMemory().
-    async fn clean_memory(&self) -> String {
-        let _ = tokio::process::Command::new("sync").output().await;
-        match tokio::fs::write("/proc/sys/vm/drop_caches", "3\n").await {
-            Ok(_) => {
-                info!("CleanMemory: page cache dropped");
-                "OK".to_string()
-            }
-            Err(e) => {
-                warn!("CleanMemory failed: {}", e);
-                format!("Error: {}", e)
-            }
-        }
+    async fn clean_memory(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(conn, &hdr, crate::authz::Level::Everyday, "clean memory").await?;
+        Ok(self.clean_memory_inner().await)
     }
 
     /// GenerateHardwareDump — mirrors Python GenerateHardwareDump() (Markdown).
@@ -1040,49 +981,51 @@ impl PlatformService {
     }
 
     /// RunWmiDiagnostics — Runs 1000-point WMI & EC hardware diagnostic suite.
-    async fn run_wmi_diagnostics(&self) -> String {
-        let report = tokio::task::spawn_blocking(|| {
-            crate::wmi_diagnostics::WmiDiagnosticRunner::run_full_suite()
-        })
-        .await
-        .unwrap_or_else(|_| crate::wmi_diagnostics::WmiDiagnosticReport {
-            total_tests: 0,
-            passed_tests: 0,
-            failed_tests: 0,
-            score_percent: 0.0,
-            status_summary: "Diagnostic task panicked".to_string(),
-            board_id: "Unknown".to_string(),
-            product_name: "Unknown".to_string(),
-            bios_version: "Unknown".to_string(),
-            kernel_version: "Unknown".to_string(),
-            wmi_supported: false,
-            ec_supported: false,
-            category_scores: std::collections::HashMap::new(),
-            test_results: vec![],
-        });
-        let summary = report.status_summary.clone();
-
-        let report_json = serde_json::to_string_pretty(&report).unwrap_or_default();
-        let _ = tokio::fs::write("/tmp/wmi-diagnostics-report.json", &report_json).await;
-
-        crate::notifier::DesktopNotifier::send_notification(
-            "OMENSpace WMI Diagnostics Complete",
-            &summary,
-            if report.score_percent >= 90.0 { 0 } else { 1 },
+    async fn run_wmi_diagnostics(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "run WMI diagnostics",
         )
-        .await;
-
-        report_json
+        .await?;
+        Ok(self.run_wmi_diagnostics_inner().await)
     }
 
     /// RunFanCleaning — Runs fan dust cleaning sequence.
-    async fn run_fan_cleaning(&self) -> String {
-        crate::fan_cleaning::FanCleaningService::run_cleaning_routine().await
+    async fn run_fan_cleaning(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "run fan cleaning",
+        )
+        .await?;
+        Ok(self.run_fan_cleaning_inner().await)
     }
 
     /// CancelFanCleaning — Cancels an active fan dust cleaning sequence and restores prior mode.
-    async fn cancel_fan_cleaning(&self) -> String {
-        crate::fan_cleaning::FanCleaningService::cancel_cleaning()
+    async fn cancel_fan_cleaning(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "run fan cleaning",
+        )
+        .await?;
+        Ok(self.cancel_fan_cleaning_inner().await)
     }
 
     /// CheckConflicts — Checks for conflicting thermal background daemons.
@@ -1134,8 +1077,19 @@ impl PlatformService {
     }
 
     /// ApplyAppUpdate — Downloads and installs the latest Omen Space application update.
-    async fn apply_app_update(&self) -> String {
-        crate::auto_updater::AutoUpdateService::apply_update().await
+    async fn apply_app_update(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Sensitive,
+            "install OMEN Space updates",
+        )
+        .await?;
+        Ok(self.apply_app_update_inner().await)
     }
 
     /// ToggleOverlay — Requests the UI/overlay process to toggle visibility.
@@ -1155,6 +1109,196 @@ impl PlatformService {
 
     async fn ping(&self) -> String {
         "OK".to_string()
+    }
+}
+
+/// Bodies of the D-Bus methods above that check authorization (Security
+/// step 2). The D-Bus methods call these after `authz::require`; daemon-
+/// internal callers and tests call them directly.
+impl PlatformService {
+    pub(crate) async fn set_keyboard_fixes_inner(&self, prtsc: bool, f1: bool) -> String {
+        {
+            let mut g = self.inner.lock().await;
+            g.config.prtsc_fix = prtsc;
+            g.config.f1_fix = f1;
+            g.config.save();
+        }
+        write_hwdb_rules(prtsc, f1);
+        info!("SetKeyboardFixes: prtsc={}, f1={}", prtsc, f1);
+        "OK".to_string()
+    }
+
+    pub(crate) async fn apply_app_update_inner(&self) -> String {
+        crate::auto_updater::AutoUpdateService::apply_update().await
+    }
+
+    pub(crate) async fn set_battery_care_inner(&self, limit: u32) -> String {
+        let enabled = limit < 100;
+        let stop = if enabled { limit.clamp(50, 95) } else { 100 };
+        let op_guard = self.battery_op_lock.lock().await;
+        {
+            let mut g = self.inner.lock().await;
+            if enabled {
+                g.config.battery_charge_limit = stop;
+                g.config.battery_charge_stop_saved = Some(stop);
+                if g.config.battery_charge_start >= stop {
+                    g.config.battery_charge_start = stop.saturating_sub(5).max(20);
+                }
+            } else {
+                if g.config.battery_charge_limit < 100 {
+                    g.config.battery_charge_stop_saved =
+                        Some(g.config.battery_charge_limit.clamp(50, 95));
+                }
+                g.config.battery_charge_limit = 100;
+            }
+            g.config.battery_charge_bypass = false;
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.reset_for_reconfigure();
+            }
+            g.config.save();
+        }
+
+        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
+        if backend != crate::battery_limit::BackendKind::None {
+            info!(
+                "Battery care updated: enabled={}, stop={}% (backend={})",
+                enabled,
+                stop,
+                backend.as_str()
+            );
+            "OK".to_string()
+        } else {
+            warn!("Battery charge limiter backend unavailable on this device");
+            "UNSUPPORTED".to_string()
+        }
+    }
+
+    pub(crate) async fn set_battery_limit_config_inner(
+        &self,
+        enabled: bool,
+        stop: u32,
+        start: u32,
+        off_hold: bool,
+    ) -> String {
+        let stop_clamped = if enabled { stop.clamp(50, 95) } else { 100 };
+        let op_guard = self.battery_op_lock.lock().await;
+        let (saved_stop, saved_start) = {
+            let mut g = self.inner.lock().await;
+            if enabled {
+                let max_start = stop_clamped.saturating_sub(1).max(20);
+                let start_clamped = start.clamp(20, max_start);
+                g.config.battery_charge_limit = stop_clamped;
+                g.config.battery_charge_stop_saved = Some(stop_clamped);
+                g.config.battery_charge_start = start_clamped;
+            } else {
+                if stop < 100 {
+                    g.config.battery_charge_stop_saved = Some(stop.clamp(50, 95));
+                } else if g.config.battery_charge_limit < 100 {
+                    g.config.battery_charge_stop_saved =
+                        Some(g.config.battery_charge_limit.clamp(50, 95));
+                }
+                g.config.battery_charge_limit = 100;
+                g.config.battery_charge_bypass = false;
+            }
+            g.config.battery_off_hold = off_hold;
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.reset_for_reconfigure();
+            }
+            g.config.save();
+            (
+                g.config.battery_charge_stop_saved.unwrap_or(80),
+                g.config.battery_charge_start,
+            )
+        };
+        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
+        if backend != crate::battery_limit::BackendKind::None {
+            info!(
+                "SetBatteryLimitConfig: enabled={}, stop={}%, start={}%, off_hold={} (backend={})",
+                enabled,
+                if enabled { stop_clamped } else { saved_stop },
+                saved_start,
+                off_hold,
+                backend.as_str()
+            );
+            "OK".to_string()
+        } else {
+            "UNSUPPORTED".to_string()
+        }
+    }
+
+    pub(crate) async fn set_battery_bypass_inner(&self, enabled: bool) -> String {
+        let op_guard = self.battery_op_lock.lock().await;
+        {
+            let mut g = self.inner.lock().await;
+            g.config.battery_charge_bypass = enabled && g.config.battery_charge_limit < 100;
+            if let Ok(mut lim) = self.limiter.lock() {
+                lim.reset_for_reconfigure();
+            }
+            g.config.save();
+        }
+        let backend = self.apply_battery_limit_locked(&op_guard, true).await;
+        if backend != crate::battery_limit::BackendKind::None {
+            "OK".to_string()
+        } else {
+            "UNSUPPORTED".to_string()
+        }
+    }
+
+    pub(crate) async fn clean_memory_inner(&self) -> String {
+        let _ = tokio::process::Command::new("sync").output().await;
+        match tokio::fs::write("/proc/sys/vm/drop_caches", "3\n").await {
+            Ok(_) => {
+                info!("CleanMemory: page cache dropped");
+                "OK".to_string()
+            }
+            Err(e) => {
+                warn!("CleanMemory failed: {}", e);
+                format!("Error: {}", e)
+            }
+        }
+    }
+
+    pub(crate) async fn run_fan_cleaning_inner(&self) -> String {
+        crate::fan_cleaning::FanCleaningService::run_cleaning_routine().await
+    }
+
+    pub(crate) async fn cancel_fan_cleaning_inner(&self) -> String {
+        crate::fan_cleaning::FanCleaningService::cancel_cleaning()
+    }
+
+    pub(crate) async fn run_wmi_diagnostics_inner(&self) -> String {
+        let report = tokio::task::spawn_blocking(|| {
+            crate::wmi_diagnostics::WmiDiagnosticRunner::run_full_suite()
+        })
+        .await
+        .unwrap_or_else(|_| crate::wmi_diagnostics::WmiDiagnosticReport {
+            total_tests: 0,
+            passed_tests: 0,
+            failed_tests: 0,
+            score_percent: 0.0,
+            status_summary: "Diagnostic task panicked".to_string(),
+            board_id: "Unknown".to_string(),
+            product_name: "Unknown".to_string(),
+            bios_version: "Unknown".to_string(),
+            kernel_version: "Unknown".to_string(),
+            wmi_supported: false,
+            ec_supported: false,
+            category_scores: std::collections::HashMap::new(),
+            test_results: vec![],
+        });
+        let summary = report.status_summary.clone();
+
+        let report_json = serde_json::to_string_pretty(&report).unwrap_or_default();
+        let _ = tokio::fs::write("/tmp/wmi-diagnostics-report.json", &report_json).await;
+
+        crate::notifier::DesktopNotifier::send_notification(
+            "OMENSpace WMI Diagnostics Complete",
+            &summary,
+            if report.score_percent >= 90.0 { 0 } else { 1 },
+        )
+        .await;
+
+        report_json
     }
 }
 

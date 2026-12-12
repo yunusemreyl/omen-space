@@ -471,6 +471,8 @@ do_install() {
     cp "${overlay_bin:-target/release/omen-overlay}" /usr/bin/
 
     install -m 644 data/org.hp.omen.conf /etc/dbus-1/system.d/
+    mkdir -p /usr/share/polkit-1/actions
+    install -m 644 data/org.hp.omen.policy /usr/share/polkit-1/actions/
     if [[ "$INIT_SYSTEM" == "systemd" ]]; then
         install -m 644 data/omen-space-daemon.service /etc/systemd/system/
     elif [[ "$INIT_SYSTEM" == "openrc" ]]; then
@@ -644,6 +646,7 @@ do_uninstall() {
     rm -rf /etc/omen-space
     rm -rf /var/lib/omen-space /var/lib/omen-space-daemon
     rm -f /etc/dbus-1/system.d/org.hp.omen.conf
+    rm -f /usr/share/polkit-1/actions/org.hp.omen.policy
     rm -f /etc/systemd/system/omen-space-daemon.service
     rm -f /etc/init.d/omen-space-daemon
     rm -f /usr/lib/sysusers.d/omen-space.conf
