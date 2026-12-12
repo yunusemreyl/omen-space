@@ -18,7 +18,7 @@ use charts::{
     attach_chart_draw_callback, build_metric_switcher, push_history_sample, ChartMetric,
     HistorySample,
 };
-use drives_ui::{build_storage_row, drive_blocks, update_drive_rows, DriveRowUI};
+use drives_ui::{build_storage_row, DriveListStyle, DriveListUI};
 
 /* ─────────────────────────────────────────────────────────
 monitoring/mod.rs
@@ -271,7 +271,7 @@ fn build_dock_proc_column(icon_path: &str, title: &str, bar_class: &str) -> Dock
     }
 }
 
-fn build_dock_meter_row(
+pub(super) fn build_dock_meter_row(
     title: &str,
     tooltip: Option<&str>,
     bar_class: &str,
@@ -363,23 +363,8 @@ pub fn build_telemetry_dock() -> gtk::Box {
     );
     dev_col.append(&ram_row);
 
-    let blocks = drive_blocks(&specs);
-    let legacy = specs.drives.is_empty();
-    let mut drive_rows = Vec::with_capacity(blocks.len());
-    for block in &blocks {
-        let (d_row, d_bar, d_val) = build_dock_meter_row(
-            &block.title,
-            Some(&block.spec),
-            "os-prog-disk",
-            "─.─ / ─.─ GB",
-        );
-        dev_col.append(&d_row);
-        drive_rows.push(DriveRowUI {
-            name: block.name.clone(),
-            bar: d_bar,
-            val_label: d_val,
-        });
-    }
+    let drive_list = DriveListUI::new(DriveListStyle::Dock, &specs);
+    dev_col.append(drive_list.widget());
 
     let has_battery = !specs.battery_spec.is_empty();
     let (bat_row, bat_bar, bat_val) = build_dock_meter_row(
@@ -485,7 +470,7 @@ pub fn build_telemetry_dock() -> gtk::Box {
         ));
 
         // Drives
-        update_drive_rows(&drive_rows, legacy, &stats);
+        drive_list.update(&stats);
 
         // Battery
         if let Some(ref bat) = stats.battery {
@@ -1297,20 +1282,8 @@ pub fn build_monitor_page() -> gtk::Box {
     );
     mem_panel.append(&ram_row);
 
-    let blocks = drive_blocks(&specs);
-    let legacy = specs.drives.is_empty();
-    let mut drive_rows = Vec::with_capacity(blocks.len());
-    for block in &blocks {
-        mem_panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let (d_row, d_bar, d_val) =
-            build_storage_row(&block.title, &block.card_spec, &block.spec, "os-prog-disk");
-        mem_panel.append(&d_row);
-        drive_rows.push(DriveRowUI {
-            name: block.name.clone(),
-            bar: d_bar,
-            val_label: d_val,
-        });
-    }
+    let drive_list = DriveListUI::new(DriveListStyle::Panel, &specs);
+    mem_panel.append(drive_list.widget());
     lower_row.append(&mem_panel);
 
     // Right: Battery & Power Health panel (auto-hidden on desktops)
@@ -1666,7 +1639,7 @@ pub fn build_monitor_page() -> gtk::Box {
         ));
 
         // Drives
-        update_drive_rows(&drive_rows, legacy, &stats);
+        drive_list.update(&stats);
 
         update_network_panel(&net, stats.network.as_ref());
 

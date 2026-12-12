@@ -547,6 +547,11 @@ progressbar.os-prog-disk > trough > progress {
     min-height: 4px;
     border-radius: 999px;
 }
+progressbar.os-prog-disk-ext > trough > progress {
+    background-color: #2BB5C0;
+    min-height: 4px;
+    border-radius: 999px;
+}
 progressbar.os-prog-bat > trough > progress {
     background-color: #2EC27E;
     min-height: 4px;

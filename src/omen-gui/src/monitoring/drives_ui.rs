@@ -1,5 +1,7 @@
+use std::cell::RefCell;
+
 use gtk::prelude::*;
-use omen_types::{DriveInfo, DriveUsage, HardwareSpecs, SystemStats};
+use omen_types::{DriveInfo, DriveKind, DriveUsage, HardwareSpecs, SystemStats};
 
 use crate::i18n;
 
@@ -7,6 +9,95 @@ pub(super) struct DriveRowUI {
     pub(super) name: String,
     pub(super) bar: gtk::ProgressBar,
     pub(super) val_label: gtk::Label,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DriveListStyle {
+    Dock,
+    Panel,
+}
+
+pub(super) struct DriveListUI {
+    container: gtk::Box,
+    style: DriveListStyle,
+    rows: RefCell<Vec<DriveRowUI>>,
+    blocks: RefCell<Vec<DriveBlock>>,
+    legacy: bool,
+}
+
+impl DriveListUI {
+    pub(super) fn new(style: DriveListStyle, specs: &HardwareSpecs) -> Self {
+        let spacing = match style {
+            DriveListStyle::Dock => 14,
+            DriveListStyle::Panel => 12,
+        };
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(spacing)
+            .build();
+        let ui = Self {
+            container,
+            style,
+            rows: RefCell::new(Vec::new()),
+            blocks: RefCell::new(Vec::new()),
+            legacy: specs.drives.is_empty(),
+        };
+        ui.rebuild(drive_blocks(specs));
+        ui
+    }
+
+    pub(super) fn widget(&self) -> &gtk::Box {
+        &self.container
+    }
+
+    fn rebuild(&self, new_blocks: Vec<DriveBlock>) {
+        while let Some(child) = self.container.first_child() {
+            self.container.remove(&child);
+        }
+        self.container.set_visible(!new_blocks.is_empty());
+
+        let mut new_rows = Vec::with_capacity(new_blocks.len());
+        for block in &new_blocks {
+            let bar_class = if block.external {
+                "os-prog-disk-ext"
+            } else {
+                "os-prog-disk"
+            };
+            let (d_row, d_bar, d_val) = match self.style {
+                DriveListStyle::Dock => super::build_dock_meter_row(
+                    &block.title,
+                    Some(&block.spec),
+                    bar_class,
+                    "─.─ / ─.─ GB",
+                ),
+                DriveListStyle::Panel => {
+                    self.container
+                        .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                    build_storage_row(&block.title, &block.card_spec, &block.spec, bar_class)
+                }
+            };
+            self.container.append(&d_row);
+            new_rows.push(DriveRowUI {
+                name: block.name.clone(),
+                bar: d_bar,
+                val_label: d_val,
+            });
+        }
+        *self.rows.borrow_mut() = new_rows;
+        *self.blocks.borrow_mut() = new_blocks;
+    }
+
+    pub(super) fn update(&self, stats: &SystemStats) {
+        if !self.legacy {
+            if let Some(live_blocks) = drive_blocks_from_usage(&stats.drives) {
+                let changed = *self.blocks.borrow() != live_blocks;
+                if changed {
+                    self.rebuild(live_blocks);
+                }
+            }
+        }
+        update_drive_rows(&self.rows.borrow(), self.legacy, stats);
+    }
 }
 
 // ── Drive presentation helpers (pure, unit-tested below) ────
@@ -17,25 +108,50 @@ pub(super) struct DriveRowUI {
 pub(super) struct DriveBlock {
     pub(super) name: String,
     pub(super) title: String,
-    /// Full line for the spec header and tooltips: "SAMSUNG MZVL81T0HFLB-00BH1  ·  1024 GB".
+    /// Full line for the spec header and tooltips: "SAMSUNG MZVL81T0HFLB-00BH1  ·  1024 GB  ·  OS".
     pub(super) spec: String,
     /// Short line for compact device status rows.
     pub(super) card_spec: String,
+    pub(super) external: bool,
+    pub(super) is_os: bool,
 }
 
-/// Row titles: the drive kind, numbered per kind only when several drives share it, so an HDD
-/// never reads "SSD" and two NVMe drives read "NVMe 1" / "NVMe 2".
+fn drive_title_base(d: &DriveInfo) -> String {
+    if d.external {
+        match d.kind {
+            DriveKind::Nvme => "Ext NVMe".to_string(),
+            DriveKind::Usb => "USB".to_string(),
+            DriveKind::Sd => "SD".to_string(),
+            _ => i18n::t("mon_drive_external").to_string(),
+        }
+    } else {
+        d.kind.label().to_string()
+    }
+}
+
+/// Row titles: the drive kind, numbered per `(external, base)` only when several drives share it,
+/// so internal `NVMe 1` / `NVMe 2` never collide with external `Ext NVMe` / `USB` / `SD`.
 fn drive_titles(drives: &[DriveInfo]) -> Vec<String> {
+    let bases: Vec<String> = drives.iter().map(drive_title_base).collect();
     drives
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            let label = d.kind.label();
-            if drives.iter().filter(|o| o.kind == d.kind).count() > 1 {
-                let nth = drives[..=i].iter().filter(|o| o.kind == d.kind).count();
+            let label = &bases[i];
+            let total = drives
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| o.external == d.external && bases[*j] == *label)
+                .count();
+            if total > 1 {
+                let nth = drives[..=i]
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, o)| o.external == d.external && bases[*j] == *label)
+                    .count();
                 format!("{label} {nth}")
             } else {
-                label.to_string()
+                label.clone()
             }
         })
         .collect()
@@ -51,13 +167,20 @@ fn drive_capacity_text(d: &DriveInfo) -> String {
     format!("{:.0} GB", gb(d.size_bytes))
 }
 
-/// "MODEL  ·  1024 GB", or just the capacity when the model is unknown.
+/// "MODEL  ·  1024 GB", or just the capacity when the model is unknown, plus OS / External tags.
 fn drive_spec_text(d: &DriveInfo) -> String {
-    if d.model.is_empty() {
-        drive_capacity_text(d)
-    } else {
-        format!("{}  ·  {}", d.model, drive_capacity_text(d))
+    let mut parts = Vec::new();
+    if !d.model.is_empty() {
+        parts.push(d.model.clone());
     }
+    parts.push(drive_capacity_text(d));
+    if d.is_os {
+        parts.push(i18n::t("mon_drive_os").to_string());
+    }
+    if d.external {
+        parts.push(i18n::t("mon_drive_external").to_string());
+    }
+    parts.join("  ·  ")
 }
 
 /// The model alone, or the capacity when the model is unknown.
@@ -82,6 +205,21 @@ fn usage_fraction(used_bytes: u64, total_bytes: u64) -> f64 {
     }
 }
 
+fn drive_blocks_for_drives(drives: &[DriveInfo]) -> Vec<DriveBlock> {
+    drive_titles(drives)
+        .into_iter()
+        .zip(drives)
+        .map(|(title, d)| DriveBlock {
+            name: d.name.clone(),
+            title,
+            spec: drive_spec_text(d),
+            card_spec: drive_card_text(d),
+            external: d.external,
+            is_os: d.is_os,
+        })
+        .collect()
+}
+
 /// One block per drive. An older daemon sends no `drives`; its single `ssd_spec` line becomes
 /// one block titled like the old "SSD" row.
 pub(super) fn drive_blocks(specs: &HardwareSpecs) -> Vec<DriveBlock> {
@@ -91,18 +229,24 @@ pub(super) fn drive_blocks(specs: &HardwareSpecs) -> Vec<DriveBlock> {
             title: i18n::t("mon_disk").to_string(),
             spec: specs.ssd_spec.clone(),
             card_spec: specs.ssd_spec.clone(),
+            external: false,
+            is_os: false,
         }];
     }
-    drive_titles(&specs.drives)
-        .into_iter()
-        .zip(&specs.drives)
-        .map(|(title, d)| DriveBlock {
-            name: d.name.clone(),
-            title,
-            spec: drive_spec_text(d),
-            card_spec: drive_card_text(d),
-        })
-        .collect()
+    drive_blocks_for_drives(&specs.drives)
+}
+
+/// Live drive blocks derived from `SystemStats::drives` when the daemon attaches `info`.
+/// Returns `None` for empty or legacy payloads so static `HardwareSpecs` rows stay intact.
+pub(super) fn drive_blocks_from_usage(usage: &[DriveUsage]) -> Option<Vec<DriveBlock>> {
+    if usage.is_empty() {
+        return None;
+    }
+    let infos: Vec<DriveInfo> = usage.iter().filter_map(|u| u.info.clone()).collect();
+    if infos.len() != usage.len() {
+        return None;
+    }
+    Some(drive_blocks_for_drives(&infos))
 }
 
 /// Caption and bar fraction for one drive's latest usage sample. A drive with nothing mounted
@@ -223,6 +367,19 @@ mod tests {
             model: model.into(),
             kind,
             size_bytes,
+            external: false,
+            is_os: false,
+        }
+    }
+
+    fn ext_drive(name: &str, model: &str, kind: DriveKind, size_bytes: u64) -> DriveInfo {
+        DriveInfo {
+            name: name.into(),
+            model: model.into(),
+            kind,
+            size_bytes,
+            external: true,
+            is_os: false,
         }
     }
 
@@ -233,6 +390,7 @@ mod tests {
             total_bytes: total,
             mounts: mounts.iter().map(|m| m.to_string()).collect(),
             usage_complete: None,
+            info: None,
         }
     }
 
@@ -337,6 +495,8 @@ mod tests {
                 title: "NVMe 2".into(),
                 spec: "Sabrent  ·  2000 GB".into(),
                 card_spec: "Sabrent".into(),
+                external: false,
+                is_os: false,
             }
         );
     }
@@ -379,5 +539,49 @@ mod tests {
             !tip.contains("{}"),
             "template placeholder must be filled: {tip}"
         );
+    }
+
+    #[test]
+    fn external_drives_have_isolated_titles_and_tags() {
+        let mut os = drive("nvme1n1", "Samsung", DriveKind::Nvme, 1_000_000_000_000);
+        os.is_os = true;
+        let d = [
+            os,
+            drive("nvme0n1", "Sabrent", DriveKind::Nvme, 2_000_000_000_000),
+            ext_drive("nvme2n1", "Thunderbolt", DriveKind::Nvme, 1_000_000_000_000),
+            ext_drive("sda", "WD", DriveKind::Usb, 4_000_000_000_000),
+            ext_drive("sdb", "SanDisk", DriveKind::Usb, 128_000_000_000),
+            ext_drive("mmcblk0", "SDXC", DriveKind::Sd, 64_000_000_000),
+        ];
+        assert_eq!(
+            drive_titles(&d),
+            vec!["NVMe 1", "NVMe 2", "Ext NVMe", "USB 1", "USB 2", "SD"]
+        );
+        assert!(drive_spec_text(&d[0]).contains(i18n::t("mon_drive_os")));
+        assert!(!drive_spec_text(&d[0]).contains(i18n::t("mon_drive_external")));
+        assert!(drive_spec_text(&d[3]).contains(i18n::t("mon_drive_external")));
+    }
+
+    #[test]
+    fn live_blocks_are_built_from_usage_info_and_ignored_for_legacy() {
+        assert!(drive_blocks_from_usage(&[]).is_none());
+        let legacy = vec![usage("nvme0n1", 10, 100, &["/"])];
+        assert!(drive_blocks_from_usage(&legacy).is_none());
+
+        let mut u1 = usage("nvme1n1", 10, 100, &["/"]);
+        let mut os = drive("nvme1n1", "Samsung", DriveKind::Nvme, 1_000_000_000_000);
+        os.is_os = true;
+        u1.info = Some(os);
+
+        let mut u2 = usage("sda", 20, 200, &["/mnt/ext"]);
+        u2.info = Some(ext_drive("sda", "WD", DriveKind::Usb, 4_000_000_000_000));
+
+        let blocks = drive_blocks_from_usage(&[u1, u2]).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].title, "NVMe");
+        assert!(blocks[0].is_os);
+        assert!(!blocks[0].external);
+        assert_eq!(blocks[1].title, "USB");
+        assert!(blocks[1].external);
     }
 }
