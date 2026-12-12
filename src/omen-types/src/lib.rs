@@ -435,6 +435,78 @@ pub trait Security {
     /// Refresh the online checks (HP BIOS catalog, fwupd) and return the full
     /// `SecurityStatus` JSON. Can take several seconds.
     async fn check_online(&self) -> zbus::Result<String>;
+    /// JSON list of `HistoryEntry`, newest first (`limit` 0 = all).
+    async fn get_history(&self, limit: u32) -> zbus::Result<String>;
+    /// JSON `PrivacyStatus` (step 5).
+    async fn get_privacy(&self) -> zbus::Result<String>;
+    /// Turn the built-in camera on / off at the USB level; returns
+    /// `PrivacyStatus` JSON. Turning it back on asks for the admin password.
+    async fn set_camera_enabled(&self, enabled: bool) -> zbus::Result<String>;
+    /// JSON `AlertsStatus` (step 6).
+    async fn get_alerts(&self) -> zbus::Result<String>;
+    /// Turn USB / listening-port alerts on or off; returns `AlertsStatus` JSON.
+    async fn set_alerts(&self, usb: bool, listening: bool) -> zbus::Result<String>;
+}
+
+/// One alert (Security tab step 6).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertEntry {
+    pub time: u64,
+    /// `usb` / `listening`.
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    /// Worth acting on (e.g. a USB device that acts as a keyboard).
+    pub warning: bool,
+}
+
+/// `Security.GetAlerts` result.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertsStatus {
+    pub usb: bool,
+    pub listening: bool,
+    /// `systemctl is-active usbguard` if USBGuard is installed.
+    pub usbguard: Option<String>,
+    /// Newest first.
+    pub recent: Vec<AlertEntry>,
+}
+
+/// Camera privacy (Security tab step 5), from `Security.GetPrivacy`.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyStatus {
+    pub camera_present: bool,
+    /// false = turned off by OMEN Space (USB de-authorized).
+    pub camera_enabled: bool,
+    pub camera_name: String,
+    /// Programs that have the camera open right now.
+    pub camera_users: Vec<String>,
+}
+
+/// One change-history entry (Security tab step 3).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryEntry {
+    /// Unix time of the (last) call.
+    pub time: u64,
+    /// D-Bus method, e.g. `SetOffset`.
+    pub method: String,
+    /// What it does, e.g. "change CPU voltage offsets".
+    pub action: String,
+    /// `everyday` / `sensitive`.
+    pub level: String,
+    /// Arguments as `name=value`, shortened.
+    pub args: String,
+    pub uid: Option<u32>,
+    pub user: String,
+    /// Calling program (`/proc/<pid>/comm`).
+    pub process: String,
+    /// `allowed`, `allowed (root)`, `allowed (no polkit)`, `denied`, `denied (no polkit)`.
+    pub outcome: String,
+    /// How many identical calls were merged into this entry.
+    pub count: u32,
 }
 
 /// How a Security status row is shown.
@@ -459,7 +531,7 @@ pub enum SecurityLevel {
 #[serde(default)]
 pub struct SecurityCheck {
     /// Stable id: `authorization`, `secure_boot`, `module_signing`, `tpm`, `lockdown`,
-    /// `cpu_vulnerabilities`, `bios`, `firmware`, `disk_encryption`, `firewall`.
+    /// `cpu_vulnerabilities`, `bios`, `firmware`, `disk_encryption`, `firewall`, `undervolt`.
     pub id: String,
     pub level: SecurityLevel,
     /// Short technical value ("Enabled", "TPM 2.0", "F.12 → F.14").

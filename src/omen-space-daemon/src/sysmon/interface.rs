@@ -553,6 +553,8 @@ fn build_unified_system_dump() -> String {
     report.push_str("```\n");
 
     // ── Recent Daemon Logs ──────────────────────────────────
+    report.push_str(&crate::history::dump_section(20));
+
     report.push_str("\n## Daemon Log Excerpt (last 20 lines)\n\n```\n");
     let daemon_logs = if std::path::Path::new("/run/systemd/system").exists() {
         std::process::Command::new("journalctl")

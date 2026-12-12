@@ -537,6 +537,62 @@ pub(crate) fn authorization_check(enforced: bool, polkit: bool) -> SecurityCheck
     }
 }
 
+// ── Undervolt protection (step 4) ────────────────────────────────────────────
+
+fn cpu_model() -> String {
+    fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|c| {
+            c.lines()
+                .find(|l| l.starts_with("model name"))
+                .and_then(|l| l.split(':').nth(1))
+                .map(|m| m.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn undervolt_check(lock: Option<&str>) -> SecurityCheck {
+    let protections = vec![
+        format!(
+            "Large offsets (below {} mV, or Curve Optimizer below {}) are reverted after {} s unless kept",
+            crate::undervolt::TRIAL_THRESHOLD_INTEL_MV,
+            crate::undervolt::TRIAL_THRESHOLD_AMD,
+            crate::undervolt::TRIAL_SECS
+        ),
+        "Offsets are reset to 0 after a crash, freeze or power loss".to_string(),
+        "Changing them needs the administrator password".to_string(),
+    ];
+    match lock {
+        None => check("undervolt", SecurityLevel::Ok, "Protected", protections),
+        Some("cpu_model") => check("undervolt", SecurityLevel::Ok, "Locked by the CPU", vec![]),
+        Some("kernel_lockdown") => check(
+            "undervolt",
+            SecurityLevel::Ok,
+            "Blocked by kernel lockdown",
+            vec![],
+        ),
+        Some("bios") => check("undervolt", SecurityLevel::Ok, "Locked by the BIOS", vec![]),
+        _ => check("undervolt", SecurityLevel::Info, "Not available", vec![]),
+    }
+}
+
+fn check_undervolt() -> SecurityCheck {
+    let model = cpu_model();
+    let amd = model.to_uppercase().contains("AMD");
+    let available = if amd {
+        which("ryzenadj")
+    } else {
+        Path::new("/dev/cpu/0/msr").exists()
+    };
+    let lockdown = crate::undervolt::kernel_lockdown_mode();
+    undervolt_check(crate::undervolt::lock_reason(
+        available,
+        crate::undervolt::is_cpu_voltage_locked(&model),
+        lockdown.as_deref(),
+        false,
+    ))
+}
+
 /// Local checks, in display order (`firmware` is inserted from the cache).
 fn local_checks(root: &Path) -> Vec<SecurityCheck> {
     let sb = check_secure_boot(root);
@@ -554,6 +610,7 @@ fn local_checks(root: &Path) -> Vec<SecurityCheck> {
         check_bios(root),
         check_disk_encryption(),
         check_firewall(),
+        check_undervolt(),
     ]
 }
 
@@ -563,14 +620,29 @@ struct OnlineCache {
     checked_at: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SecurityService {
     online: Arc<Mutex<OnlineCache>>,
+    privacy: Arc<Mutex<crate::privacy::PrivacyConfig>>,
+    alerts: crate::alerts::Shared,
 }
 
 impl SecurityService {
+    async fn get_privacy_for(&self, cfg: crate::privacy::PrivacyConfig) -> String {
+        let st = tokio::task::spawn_blocking(move || crate::privacy::status(&cfg))
+            .await
+            .unwrap_or_default();
+        serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string())
+    }
+
     pub fn new() -> Self {
-        Self::default()
+        let privacy = crate::privacy::PrivacyConfig::load();
+        crate::privacy::apply_saved(&privacy);
+        Self {
+            online: Default::default(),
+            privacy: Arc::new(Mutex::new(privacy)),
+            alerts: crate::alerts::start(),
+        }
     }
 
     async fn status(&self, conn: &zbus::Connection) -> SecurityStatus {
@@ -610,6 +682,87 @@ impl SecurityService {
     /// JSON `SecurityStatus` (local checks + cached online ones).
     async fn get_status(&self, #[zbus(connection)] conn: &zbus::Connection) -> String {
         serde_json::to_string(&self.status(conn).await).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Change history (step 3), newest first; `limit` 0 = all.
+    async fn get_history(&self, limit: u32) -> String {
+        serde_json::to_string(&crate::history::latest(limit as usize))
+            .unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Camera privacy status (step 5) as JSON `PrivacyStatus`.
+    async fn get_privacy(&self) -> String {
+        let cfg = self.privacy.lock().await.clone();
+        self.get_privacy_for(cfg).await
+    }
+
+    /// Turn the built-in camera on / off. Off is an everyday action; turning
+    /// it back on needs the admin password, so a program running as the user
+    /// can't silently undo it.
+    async fn set_camera_enabled(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        enabled: bool,
+    ) -> zbus::fdo::Result<String> {
+        let level = if enabled {
+            crate::authz::Level::Sensitive
+        } else {
+            crate::authz::Level::Everyday
+        };
+        crate::authz::require(
+            conn,
+            &hdr,
+            level,
+            if enabled {
+                "turn the camera on"
+            } else {
+                "turn the camera off"
+            },
+            "SetCameraEnabled",
+            &format!("enabled={enabled:?}"),
+        )
+        .await?;
+        let mut cfg = self.privacy.lock().await;
+        let mut next = cfg.clone();
+        let next = tokio::task::spawn_blocking(move || {
+            crate::privacy::set_camera_enabled(&mut next, enabled).map(|_| next)
+        })
+        .await
+        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?
+        .map_err(zbus::fdo::Error::Failed)?;
+        *cfg = next;
+        let snapshot = cfg.clone();
+        drop(cfg);
+        Ok(self.get_privacy_for(snapshot).await)
+    }
+
+    /// USB / listening-port alerts (step 6) as JSON `AlertsStatus`.
+    async fn get_alerts(&self) -> String {
+        serde_json::to_string(&crate::alerts::status(&self.alerts).await)
+            .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    async fn set_alerts(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        usb: bool,
+        listening: bool,
+    ) -> zbus::fdo::Result<String> {
+        crate::authz::require(
+            conn,
+            &hdr,
+            crate::authz::Level::Everyday,
+            "change security alerts",
+            "SetAlerts",
+            &format!("usb={usb:?} listening={listening:?}"),
+        )
+        .await?;
+        crate::alerts::set(&self.alerts, usb, listening)
+            .await
+            .map_err(zbus::fdo::Error::Failed)?;
+        Ok(self.get_alerts().await)
     }
 
     /// Refresh the online checks, then return the full status JSON.
@@ -750,6 +903,16 @@ mod tests {
         assert_eq!(authorization_check(true, true).level, SecurityLevel::Ok);
         assert_eq!(authorization_check(true, false).level, SecurityLevel::Warn);
         assert_eq!(authorization_check(false, true).level, SecurityLevel::Info);
+    }
+
+    #[test]
+    fn undervolt_row() {
+        assert_eq!(undervolt_check(None).value, "Protected");
+        assert_eq!(undervolt_check(Some("cpu_model")).level, SecurityLevel::Ok);
+        assert_eq!(
+            undervolt_check(Some("unavailable")).level,
+            SecurityLevel::Info
+        );
     }
 
     #[test]

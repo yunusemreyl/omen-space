@@ -1,4 +1,5 @@
 mod acpi_diagnostics;
+mod alerts;
 mod authz;
 mod auto_updater;
 mod battery_limit;
@@ -14,6 +15,7 @@ mod fan_cleaning;
 mod game_automation;
 mod gamemode;
 mod hid_wizard;
+mod history;
 mod hotkey_monitor;
 mod mux;
 mod netapps;
@@ -25,6 +27,7 @@ mod notifier;
 mod platform;
 mod power;
 mod power_automation;
+mod privacy;
 mod rapl_baseline;
 mod rgb;
 mod ryzen;
@@ -208,6 +211,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // "Reduce lag under load" (#458): removes leftovers of a crashed run, then
     // applies the saved config (off by default).
     let network_service = netshape::NetworkService::new().await;
+    history::init();
     let security_service = security::SecurityService::new();
     network_service.start_monitor();
 
@@ -322,6 +326,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     network_service.shutdown().await;
     // Last: a clean shutdown keeps the undervolt for the next boot.
     undervolt_service.mark_clean_shutdown().await;
+    history::flush();
 
     Ok(())
 }

@@ -223,9 +223,103 @@ pub struct UndervoltService {
     available: bool,
     is_amd: bool,
     voltage_locked: bool,
+    /// Large offsets being tried out (Security step 4).
+    trial: Arc<Mutex<Option<Trial>>>,
+    /// A write was ignored by the CPU (readback mismatch): locked by BIOS.
+    bios_locked: Arc<std::sync::atomic::AtomicBool>,
 }
 
-fn is_cpu_voltage_locked(cpu_spec: &str) -> bool {
+// ── Trial window for large offsets (Security tab, step 4) ────────────────────
+
+/// Seconds a large offset is kept before it is reverted, unless `Confirm`ed.
+pub const TRIAL_SECS: u64 = 60;
+/// Intel: offsets below this (mV) are tried first.
+pub const TRIAL_THRESHOLD_INTEL_MV: i32 = -50;
+/// AMD Curve Optimizer: counts below this are tried first.
+pub const TRIAL_THRESHOLD_AMD: i32 = -15;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Trial {
+    id: u64,
+    deadline: std::time::Instant,
+    /// (plane, value to go back to), in the order they joined the trial.
+    revert: Vec<(String, i32)>,
+}
+
+/// A new offset needs the trial window when it is large and goes further
+/// than the value it replaces (making it smaller never needs one).
+pub(crate) fn needs_trial(is_amd: bool, previous: i32, new: i32) -> bool {
+    let threshold = if is_amd {
+        TRIAL_THRESHOLD_AMD
+    } else {
+        TRIAL_THRESHOLD_INTEL_MV
+    };
+    new < threshold && new < previous
+}
+
+/// Add a plane to the running trial (or start one), keeping the first
+/// value to go back to. Returns the new trial id.
+pub(crate) fn join_trial(
+    trial: &mut Option<Trial>,
+    plane: &str,
+    previous: i32,
+    next_id: u64,
+) -> u64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(TRIAL_SECS);
+    let t = trial.get_or_insert_with(|| Trial {
+        id: next_id,
+        deadline,
+        revert: Vec::new(),
+    });
+    if !t.revert.iter().any(|(p, _)| p == plane) {
+        t.revert.push((plane.to_string(), previous));
+    }
+    t.id = next_id;
+    t.deadline = deadline;
+    next_id
+}
+
+/// A plane on trial was set again. If the new value wouldn't need a trial
+/// compared with the value the trial goes back to (e.g. "Revert now" or a
+/// smaller offset), it leaves the trial; the trial ends when none are left.
+pub(crate) fn leave_trial(trial: &mut Option<Trial>, is_amd: bool, plane: &str, new: i32) {
+    let Some(t) = trial.as_mut() else { return };
+    t.revert
+        .retain(|(p, back_to)| p != plane || needs_trial(is_amd, *back_to, new));
+    if t.revert.is_empty() {
+        *trial = None;
+    }
+}
+
+static TRIAL_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Why voltage offsets can't be changed, if they can't.
+pub(crate) fn lock_reason(
+    available: bool,
+    voltage_locked: bool,
+    lockdown: Option<&str>,
+    bios_locked: bool,
+) -> Option<&'static str> {
+    if !available {
+        Some("unavailable")
+    } else if voltage_locked {
+        Some("cpu_model")
+    } else if lockdown.is_some_and(|m| m != "none") {
+        Some("kernel_lockdown")
+    } else if bios_locked {
+        Some("bios")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn kernel_lockdown_mode() -> Option<String> {
+    std::fs::read_to_string("/sys/kernel/security/lockdown")
+        .ok()
+        .and_then(|r| crate::security::parse_lockdown(&r))
+}
+
+pub(crate) fn is_cpu_voltage_locked(cpu_spec: &str) -> bool {
     let cpu_upper = cpu_spec.to_uppercase();
     if cpu_upper.contains("AMD") {
         return false;
@@ -328,6 +422,8 @@ impl UndervoltService {
             available,
             is_amd,
             voltage_locked,
+            trial: Arc::new(Mutex::new(None)),
+            bios_locked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         if available {
@@ -462,6 +558,11 @@ impl UndervoltService {
     /// A crash, freeze or power loss never gets here, so the flag stays set and
     /// the next start resets the offsets (`check_startup_recovery`).
     pub async fn mark_clean_shutdown(&self) {
+        // An offset still on trial was never confirmed: don't carry it over.
+        if let Some(t) = self.trial.lock().await.take() {
+            self.revert_planes(&t.revert, "reverted (not confirmed before shutdown)")
+                .await;
+        }
         let mut cfg = self.config.lock().await;
         if cfg.disarm_on_clean_shutdown() {
             cfg.save();
@@ -551,6 +652,8 @@ impl UndervoltService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change CPU voltage offsets",
+            "SetOffset",
+            &format!("plane={plane:?} offset_mv={offset_mv:?}"),
         )
         .await?;
         Ok(self.set_offset_inner(plane, offset_mv).await)
@@ -569,6 +672,8 @@ impl UndervoltService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change the CPU temperature limit",
+            "SetTccOffset",
+            &format!("val={val:?}"),
         )
         .await?;
         Ok(self.set_tcc_offset_inner(val).await)
@@ -590,6 +695,11 @@ impl UndervoltService {
         }
 
         let (tj_max, hw_tcc_offset, tcc_locked) = self.live_tj_max();
+        let trial_remaining = self.trial.lock().await.as_ref().map(|t| {
+            t.deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+        });
         let effective_tcc = hw_tcc_offset.unwrap_or(cfg.tcc_offset);
         let bounds = self.resolve_bounds(
             tj_max,
@@ -620,6 +730,14 @@ impl UndervoltService {
             "limits_source": bounds.source,
             "external_controller": external,
             "warning": warning,
+            "trial_remaining_s": trial_remaining,
+            "trial_secs": TRIAL_SECS,
+            "lock_reason": lock_reason(
+                self.available,
+                self.voltage_locked,
+                kernel_lockdown_mode().as_deref(),
+                self.bios_locked.load(std::sync::atomic::Ordering::Relaxed),
+            ),
         });
         json.to_string()
     }
@@ -671,7 +789,8 @@ impl UndervoltService {
         "OK".to_string()
     }
 
-    /// Confirm the undervolt settings so they are not reset on next boot
+    /// Keep voltage offsets that are on trial (they are reverted after
+    /// `TRIAL_SECS` otherwise).
     async fn confirm(
         &self,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
@@ -682,6 +801,8 @@ impl UndervoltService {
             &hdr,
             crate::authz::Level::Sensitive,
             "confirm voltage offsets",
+            "Confirm",
+            "",
         )
         .await?;
         Ok(self.confirm_inner().await)
@@ -739,44 +860,27 @@ impl UndervoltService {
             }
         }
 
-        if self.is_amd {
-            if plane.eq_ignore_ascii_case("core") {
-                let _ = std::process::Command::new("ryzenadj")
-                    .arg(format!("--set-coall={}", mv))
-                    .output();
-            }
-        } else {
-            let bits = convert_offset(mv);
-            let write_val = pack_offset_write(idx, bits);
-
-            if !write_msr(write_val, MSR_VOLTAGE_OFFSETS) {
-                warn!("SetOffset: MSR write failed for plane '{}'", plane);
-                return "FAIL".to_string();
-            }
-
-            // Verify: read back and confirm
-            let read_val = pack_offset_read(idx);
-            if write_msr(read_val, MSR_VOLTAGE_OFFSETS) {
-                if let Some(readback) = read_msr(MSR_VOLTAGE_OFFSETS, 0) {
-                    let read_mv = unpack_offset(readback);
-                    let want_mv = unconvert_offset(bits);
-                    if (read_mv - want_mv).abs() > 2.0 {
-                        warn!(
-                            "SetOffset: verify failed: wrote {}mV, read {}mV",
-                            want_mv, read_mv
-                        );
-                        return "FAIL: MSR voltage offset readback verification failed".to_string();
-                    }
-                }
-            }
+        if let Err(e) = self.write_plane(&plane, idx, mv) {
+            return e;
         }
 
         // Persist with pending confirmation (TuningStartupRecoveryGuard)
-        {
+        let previous = {
             let mut cfg = self.config.lock().await;
-            cfg.offsets.insert(plane.to_lowercase(), mv);
+            let previous = cfg.offsets.insert(plane.to_lowercase(), mv).unwrap_or(0);
             cfg.pending_confirmation = true;
             cfg.save();
+            previous
+        };
+        if needs_trial(self.is_amd, previous, mv) {
+            self.start_trial(&plane.to_lowercase(), previous).await;
+        } else {
+            leave_trial(
+                &mut *self.trial.lock().await,
+                self.is_amd,
+                &plane.to_lowercase(),
+                mv,
+            );
         }
 
         info!("SetOffset: plane='{}' val={}", plane, mv);
@@ -900,14 +1004,109 @@ impl UndervoltService {
         "OK".to_string()
     }
 
+    /// Keep offsets that are on trial (step 4). The crash guard (#485) stays
+    /// armed: offsets are still reset if this session ends uncleanly.
     pub(crate) async fn confirm_inner(&self) -> String {
-        let mut cfg = self.config.lock().await;
-        if cfg.pending_confirmation {
-            cfg.pending_confirmation = false;
-            cfg.save();
-            info!("Undervolt: Settings confirmed by user. Recovery Guard disarmed.");
+        if self.trial.lock().await.take().is_some() {
+            info!("Undervolt: offsets on trial confirmed by the user; keeping them.");
         }
         "OK".to_string()
+    }
+}
+
+impl UndervoltService {
+    /// Write one plane's offset to the hardware (Intel MSR 0x150 with a
+    /// readback check, or AMD Curve Optimizer through ryzenadj).
+    fn write_plane(&self, plane: &str, idx: u32, mv: i32) -> Result<(), String> {
+        if self.is_amd {
+            if plane.eq_ignore_ascii_case("core") {
+                let _ = std::process::Command::new("ryzenadj")
+                    .arg(format!("--set-coall={}", mv))
+                    .output();
+            }
+            return Ok(());
+        }
+        let bits = convert_offset(mv);
+        let write_val = pack_offset_write(idx, bits);
+        if !write_msr(write_val, MSR_VOLTAGE_OFFSETS) {
+            warn!("SetOffset: MSR write failed for plane '{}'", plane);
+            return Err("FAIL".to_string());
+        }
+        // Verify: read back and confirm
+        let read_val = pack_offset_read(idx);
+        if write_msr(read_val, MSR_VOLTAGE_OFFSETS) {
+            if let Some(readback) = read_msr(MSR_VOLTAGE_OFFSETS, 0) {
+                let read_mv = unpack_offset(readback);
+                let want_mv = unconvert_offset(bits);
+                if (read_mv - want_mv).abs() > 2.0 {
+                    warn!(
+                        "SetOffset: verify failed: wrote {}mV, read {}mV",
+                        want_mv, read_mv
+                    );
+                    self.bios_locked
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    return Err("FAIL: MSR voltage offset readback verification failed".to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn start_trial(&self, plane: &str, previous: i32) {
+        let id = TRIAL_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        join_trial(&mut *self.trial.lock().await, plane, previous, id);
+        info!("Undervolt: {plane} offset on trial; reverting in {TRIAL_SECS} s unless confirmed");
+        let svc = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(TRIAL_SECS)).await;
+            svc.expire_trial(id).await;
+        });
+    }
+
+    async fn expire_trial(&self, id: u64) {
+        let t = {
+            let mut g = self.trial.lock().await;
+            match g.as_ref() {
+                Some(t) if t.id == id => g.take(),
+                _ => None,
+            }
+        };
+        if let Some(t) = t {
+            self.revert_planes(&t.revert, "reverted (not confirmed)")
+                .await;
+        }
+    }
+
+    /// Put planes back to their previous values (hardware and config) and
+    /// note it in the change history.
+    async fn revert_planes(&self, planes: &[(String, i32)], outcome: &str) {
+        for (plane, mv) in planes {
+            let Some(idx) = plane_index(plane) else {
+                continue;
+            };
+            if let Err(e) = self.write_plane(plane, idx, *mv) {
+                warn!("Undervolt: could not revert {plane} to {mv} mV: {e}");
+                continue;
+            }
+            {
+                let mut cfg = self.config.lock().await;
+                cfg.offsets.insert(plane.clone(), *mv);
+                cfg.save();
+            }
+            warn!("Undervolt: {plane} offset {outcome}; back to {mv} mV");
+            crate::history::record(
+                "SetOffset",
+                "change CPU voltage offsets",
+                "sensitive",
+                &format!("plane={plane:?} offset_mv={mv:?}"),
+                &crate::authz::Caller {
+                    uid: Some(0),
+                    process: "omen-space-daemon".into(),
+                    ..Default::default()
+                },
+                outcome,
+            );
+        }
     }
 }
 
@@ -989,5 +1188,67 @@ mod tests {
             "14th Gen Intel(R) Core(TM) i7-14700HX"
         ));
         assert!(!is_cpu_voltage_locked("AMD Ryzen 9 8940HX"));
+    }
+}
+
+#[cfg(test)]
+mod trial_tests {
+    use super::*;
+
+    #[test]
+    fn only_large_and_deeper_offsets_are_tried() {
+        // Intel: below -50 mV and deeper than before.
+        assert!(needs_trial(false, 0, -60));
+        assert!(needs_trial(false, -60, -80));
+        assert!(!needs_trial(false, 0, -50));
+        assert!(!needs_trial(false, -80, -60)); // backing off
+        assert!(!needs_trial(false, -80, -80)); // re-applying
+                                                // AMD Curve Optimizer counts.
+        assert!(needs_trial(true, 0, -20));
+        assert!(!needs_trial(true, 0, -15));
+    }
+
+    #[test]
+    fn going_back_to_a_safe_value_leaves_the_trial() {
+        let mut t = None;
+        join_trial(&mut t, "core", 0, 1);
+        join_trial(&mut t, "cache", 0, 2);
+        // "Revert now": core back to 0 leaves; cache still on trial.
+        leave_trial(&mut t, false, "core", 0);
+        assert_eq!(t.as_ref().unwrap().revert, vec![("cache".to_string(), 0)]);
+        // Still large compared with where it goes back to: stays.
+        leave_trial(&mut t, false, "cache", -70);
+        assert!(t.is_some());
+        leave_trial(&mut t, false, "cache", -40);
+        assert!(t.is_none());
+        // No trial: nothing happens.
+        leave_trial(&mut t, false, "core", 0);
+        assert!(t.is_none());
+    }
+
+    #[test]
+    fn planes_join_one_trial_keeping_the_first_value() {
+        let mut t = None;
+        join_trial(&mut t, "core", 0, 1);
+        join_trial(&mut t, "cache", -10, 2);
+        join_trial(&mut t, "core", -60, 3); // core again: keep 0
+        let t = t.unwrap();
+        assert_eq!(t.id, 3);
+        assert_eq!(
+            t.revert,
+            vec![("core".to_string(), 0), ("cache".to_string(), -10)]
+        );
+    }
+
+    #[test]
+    fn lock_reasons() {
+        assert_eq!(lock_reason(false, false, None, false), Some("unavailable"));
+        assert_eq!(lock_reason(true, true, None, false), Some("cpu_model"));
+        assert_eq!(
+            lock_reason(true, false, Some("integrity"), false),
+            Some("kernel_lockdown")
+        );
+        assert_eq!(lock_reason(true, false, Some("none"), true), Some("bios"));
+        assert_eq!(lock_reason(true, false, Some("none"), false), None);
     }
 }

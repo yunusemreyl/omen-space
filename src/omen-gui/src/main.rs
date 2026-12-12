@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod alerts_ui;
 mod appprofiles;
 mod asset_resolver;
 mod daemon_client;
@@ -17,12 +18,14 @@ mod keyboardrgb;
 mod monitoring;
 mod mux;
 mod performance_control;
+mod privacy_ui;
 mod security;
 mod settings;
 mod settings_backup_ui;
 mod toast;
 mod ui_scale;
 mod undervolt;
+mod undervolt_trial;
 mod updater;
 const APP_ID: &str = "org.hp.OmenSpace";
 

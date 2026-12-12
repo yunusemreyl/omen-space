@@ -457,6 +457,8 @@ impl MuxService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change the GPU mode",
+            "SetGpuMode",
+            &format!("mode={mode:?}"),
         )
         .await?;
         Ok(self.set_gpu_mode_inner(mode).await)
@@ -527,6 +529,8 @@ impl MuxService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change the GPU mode",
+            "SetMuxBackend",
+            &format!("backend={backend:?}"),
         )
         .await?;
         Ok(self.set_mux_backend_inner(backend).await)

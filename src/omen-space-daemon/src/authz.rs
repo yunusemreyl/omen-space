@@ -49,6 +49,13 @@ pub enum Level {
 }
 
 impl Level {
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::Everyday => "everyday",
+            Level::Sensitive => "sensitive",
+        }
+    }
+
     pub fn action(self) -> &'static str {
         match self {
             Level::Everyday => ACTION_EVERYDAY,
@@ -154,6 +161,8 @@ pub async fn require(
     hdr: &Header<'_>,
     level: Level,
     what: &str,
+    method: &str,
+    args: &str,
 ) -> fdo::Result<()> {
     if !is_enforced() {
         return Ok(());
@@ -164,12 +173,20 @@ pub async fn require(
     // Root (sudo omen-cli, scripts run as root) never needs polkit.
     let who = caller(conn, hdr).await;
     let uid = who.uid;
+    let record = |outcome: &str| {
+        crate::history::record(method, what, level.label(), args, &who, outcome);
+    };
     if uid == Some(0) {
+        record("allowed (root)");
         return Ok(());
     }
     match polkit_check(conn, &sender, level.action()).await {
-        PolkitAnswer::Authorized => Ok(()),
+        PolkitAnswer::Authorized => {
+            record("allowed");
+            Ok(())
+        }
         PolkitAnswer::Denied => {
+            record("denied");
             info!(
                 "authz: denied {what} ({:?}) for uid {:?} ({})",
                 level, uid, who.process
@@ -184,8 +201,10 @@ pub async fn require(
                 warn!("authz: polkit check failed ({e}), using the fallback");
             }
             if fallback(level, uid) {
+                record("allowed (no polkit)");
                 Ok(())
             } else {
+                record("denied (no polkit)");
                 Err(fdo::Error::AccessDenied(format!(
                     "Not authorized to {what}: polkit is not available, so this needs root (sudo omen-cli …)."
                 )))

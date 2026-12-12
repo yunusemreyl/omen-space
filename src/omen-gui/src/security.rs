@@ -9,7 +9,7 @@ use crate::settings_backup_ui::on_runtime;
 use adw::prelude::*;
 use gtk::glib;
 use libadwaita as adw;
-use omen_types::{SecurityCheck, SecurityLevel, SecurityStatus};
+use omen_types::{HistoryEntry, SecurityCheck, SecurityLevel, SecurityStatus};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -46,6 +46,7 @@ fn keys(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "sec_disk_encryption_fix",
         ),
         "firewall" => ("sec_firewall", "sec_firewall_desc", "sec_firewall_fix"),
+        "undervolt" => ("sec_undervolt", "sec_undervolt_desc", "sec_undervolt_fix"),
         _ => return None,
     })
 }
@@ -149,6 +150,59 @@ fn build_row(c: &SecurityCheck) -> gtk::Widget {
     row.upcast()
 }
 
+/// How many history entries the tab shows.
+const HISTORY_ROWS: u32 = 50;
+
+fn outcome_badge(outcome: &str) -> (&'static str, &'static str) {
+    if outcome.starts_with("denied") {
+        ("badge-err", i18n::t("sec_outcome_denied"))
+    } else {
+        ("badge-ok", i18n::t("sec_outcome_allowed"))
+    }
+}
+
+/// "omen-gui (alice)" / "alice" / "uid 1000".
+pub(crate) fn who(e: &HistoryEntry) -> String {
+    let user = if !e.user.is_empty() {
+        e.user.clone()
+    } else {
+        e.uid.map(|u| format!("uid {u}")).unwrap_or_default()
+    };
+    match (e.process.is_empty(), user.is_empty()) {
+        (false, false) => format!("{} ({})", e.process, user),
+        (false, true) => e.process.clone(),
+        _ => user,
+    }
+}
+
+fn build_history_row(e: &HistoryEntry) -> gtk::Widget {
+    let title = if e.count > 1 {
+        format!("{} ×{}", e.action, e.count)
+    } else {
+        e.action.clone()
+    };
+    let mut sub = format!("{} · {}", format_time(e.time), who(e));
+    if !e.args.is_empty() {
+        sub.push_str(" · ");
+        sub.push_str(&e.args);
+    }
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(&title).as_str())
+        .subtitle(glib::markup_escape_text(&sub).as_str())
+        .subtitle_lines(2)
+        .build();
+    let (class, text) = outcome_badge(&e.outcome);
+    row.add_suffix(
+        &gtk::Label::builder()
+            .label(text)
+            .css_classes([class])
+            .valign(gtk::Align::Center)
+            .tooltip_text(e.outcome.as_str())
+            .build(),
+    );
+    row.upcast()
+}
+
 pub fn build_page() -> gtk::Box {
     let page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -199,6 +253,10 @@ pub fn build_page() -> gtk::Box {
         .build();
     page.append(&error);
 
+    // ── Privacy (step 5) ───────────────────────────────────────
+    page.append(&crate::privacy_ui::build_group());
+    page.append(&crate::alerts_ui::build_group());
+
     // ── Status list ────────────────────────────────────────────
     let group = adw::PreferencesGroup::builder()
         .title(i18n::t("sec_group_status"))
@@ -217,6 +275,36 @@ pub fn build_page() -> gtk::Box {
         .visible(false)
         .build();
     page.append(&footer);
+
+    // ── Change history (step 3) ────────────────────────────────
+    let hist_group = adw::PreferencesGroup::builder()
+        .title(i18n::t("sec_history_title"))
+        .description(i18n::t("sec_history_desc"))
+        .build();
+    page.append(&hist_group);
+    let hist_rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::new(RefCell::new(Vec::new()));
+    let show_history: Rc<dyn Fn(Result<Vec<HistoryEntry>, String>)> = {
+        let (g, rows) = (hist_group.clone(), hist_rows.clone());
+        Rc::new(move |res| {
+            for r in rows.borrow_mut().drain(..) {
+                g.remove(&r);
+            }
+            let entries = res.unwrap_or_default();
+            if entries.is_empty() {
+                let r: gtk::Widget = adw::ActionRow::builder()
+                    .title(i18n::t("sec_history_empty"))
+                    .build()
+                    .upcast();
+                g.add(&r);
+                rows.borrow_mut().push(r);
+            }
+            for e in &entries {
+                let r = build_history_row(e);
+                g.add(&r);
+                rows.borrow_mut().push(r);
+            }
+        })
+    };
 
     let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -283,9 +371,17 @@ pub fn build_page() -> gtk::Box {
         let show = show.clone();
         let fw_btn = fw_btn.clone();
         let first = Rc::new(std::cell::Cell::new(true));
+        let show_history = show_history.clone();
         page.connect_map(move |_| {
             let (show, fw_btn, first) = (show.clone(), fw_btn.clone(), first.clone());
+            let show_history = show_history.clone();
             glib::spawn_future_local(async move {
+                show_history(
+                    on_runtime(crate::daemon_client::get_security_history_async(
+                        HISTORY_ROWS,
+                    ))
+                    .await,
+                );
                 let res = on_runtime(crate::daemon_client::get_security_status_async()).await;
                 let run_online =
                     first.replace(false) && res.as_ref().is_ok_and(|s| s.online_checked_at == 0);
@@ -317,12 +413,28 @@ mod tests {
             "firmware",
             "disk_encryption",
             "firewall",
+            "undervolt",
         ] {
             let (t, d, f) = keys(id).expect(id);
             for k in [t, d, f] {
                 assert_ne!(i18n::t(k), k, "missing English text for {k}");
             }
         }
+    }
+
+    #[test]
+    fn history_caller_text() {
+        let mut e = HistoryEntry {
+            process: "omen-gui".into(),
+            user: "alice".into(),
+            uid: Some(1000),
+            ..Default::default()
+        };
+        assert_eq!(who(&e), "omen-gui (alice)");
+        e.user.clear();
+        assert_eq!(who(&e), "omen-gui (uid 1000)");
+        e.process.clear();
+        assert_eq!(who(&e), "uid 1000");
     }
 
     #[test]

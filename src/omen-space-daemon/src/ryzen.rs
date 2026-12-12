@@ -533,6 +533,8 @@ impl RyzenService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change CPU power limits",
+            "SetLimits",
+            &format!("stapm={stapm:?} fast={fast:?} slow={slow:?} tctl={tctl:?}"),
         )
         .await?;
         Ok(self.set_limits_inner(stapm, fast, slow, tctl).await)
@@ -548,6 +550,8 @@ impl RyzenService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change CPU voltage offsets",
+            "SetCurveOptimizer",
+            &format!("all_core_co={all_core_co:?}"),
         )
         .await?;
 

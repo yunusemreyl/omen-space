@@ -732,6 +732,8 @@ impl FanService {
             &hdr,
             crate::authz::Level::Everyday,
             "change the fan mode",
+            "SetFanMode",
+            &format!("mode={mode:?}"),
         )
         .await?;
 
@@ -749,6 +751,8 @@ impl FanService {
             &hdr,
             crate::authz::Level::Everyday,
             "change the fan speed",
+            "SetFanTarget",
+            &format!("fan_num={fan_num:?} rpm={rpm:?}"),
         )
         .await?;
 
@@ -765,6 +769,8 @@ impl FanService {
             &hdr,
             crate::authz::Level::Everyday,
             "change fan curves",
+            "SaveCustomGpuCurve",
+            &format!("curve_json={curve_json:?}"),
         )
         .await?;
 
@@ -781,6 +787,8 @@ impl FanService {
             &hdr,
             crate::authz::Level::Everyday,
             "change fan curves",
+            "SaveCustomCurve",
+            &format!("curve_json={curve_json:?}"),
         )
         .await?;
 
@@ -797,6 +805,8 @@ impl FanService {
             &hdr,
             crate::authz::Level::Sensitive,
             "change thermal protection",
+            "SetThermalProtection",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
 
