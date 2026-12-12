@@ -1521,6 +1521,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetColor",
+            &format!("zone_val={zone_val:?} hex_color={hex_color:?}"),
         )
         .await?;
         Ok(self.set_color_inner(zone_val, hex_color).await)
@@ -1537,6 +1539,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetMode",
+            &format!("mode_str={mode_str:?} speed_val={speed_val:?}"),
         )
         .await?;
 
@@ -1550,13 +1554,7 @@ impl RgbService {
         brightness_val: i32,
         direction_str: String,
     ) -> zbus::fdo::Result<String> {
-        crate::authz::require(
-            conn,
-            &hdr,
-            crate::authz::Level::Everyday,
-            "change keyboard lighting",
-        )
-        .await?;
+        crate::authz::require(conn, &hdr, crate::authz::Level::Everyday, "change keyboard lighting", "SetGlobal", &format!("power_val={power_val:?} brightness_val={brightness_val:?} direction_str={direction_str:?}")).await?;
 
         Ok(self
             .set_global_inner(power_val, brightness_val, direction_str)
@@ -1574,6 +1572,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetLightbarColor",
+            &format!("zone_val={zone_val:?} hex_color={hex_color:?}"),
         )
         .await?;
 
@@ -1588,13 +1588,7 @@ impl RgbService {
         mode_str: String,
         speed_val: i32,
     ) -> zbus::fdo::Result<String> {
-        crate::authz::require(
-            conn,
-            &hdr,
-            crate::authz::Level::Everyday,
-            "change keyboard lighting",
-        )
-        .await?;
+        crate::authz::require(conn, &hdr, crate::authz::Level::Everyday, "change keyboard lighting", "SetLightbarGlobal", &format!("power_val={power_val:?} brightness_val={brightness_val:?} mode_str={mode_str:?} speed_val={speed_val:?}")).await?;
 
         Ok(self
             .set_lightbar_global_inner(power_val, brightness_val, mode_str, speed_val)
@@ -1652,6 +1646,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetZoneCountOverride",
+            &format!("zone_count={zone_count:?}"),
         )
         .await?;
 
@@ -1668,6 +1664,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetHwEffects",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
 
@@ -1684,6 +1682,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetWinLock",
+            &format!("locked={locked:?}"),
         )
         .await?;
 
@@ -1699,6 +1699,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "StartLampCalibration",
+            "",
         )
         .await?;
 
@@ -1714,6 +1716,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "StopLampCalibration",
+            "",
         )
         .await?;
 
@@ -1735,6 +1739,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetLampColors",
+            &format!("colors_json={colors_json:?}"),
         )
         .await?;
 
@@ -1751,6 +1757,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "TestSingleKey",
+            &format!("index={index:?}"),
         )
         .await?;
 
@@ -1767,6 +1775,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SetPerKeyColors",
+            &format!("colors_json={colors_json:?}"),
         )
         .await?;
 
@@ -1782,6 +1792,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "StartPerKeyWizard",
+            "",
         )
         .await?;
 
@@ -1799,6 +1811,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "LightKeyIndex",
+            &format!("index={index:?} hex_color={hex_color:?}"),
         )
         .await?;
 
@@ -1816,6 +1830,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "RecordKeyMapping",
+            &format!("index={index:?} key_name={key_name:?}"),
         )
         .await?;
 
@@ -1837,6 +1853,8 @@ impl RgbService {
             &hdr,
             crate::authz::Level::Everyday,
             "change keyboard lighting",
+            "SavePerKeyMap",
+            &format!("map_json={map_json:?}"),
         )
         .await?;
 

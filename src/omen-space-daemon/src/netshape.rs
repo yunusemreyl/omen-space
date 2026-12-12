@@ -881,6 +881,10 @@ impl NetworkService {
             &hdr,
             crate::authz::Level::Everyday,
             "change Network Booster settings",
+            "SetShaping",
+            &format!(
+                "enabled={enabled:?} download_mbit={download_mbit:?} upload_mbit={upload_mbit:?}"
+            ),
         )
         .await?;
         self.set_shaping_inner(enabled, download_mbit, upload_mbit)
@@ -899,6 +903,8 @@ impl NetworkService {
             &hdr,
             crate::authz::Level::Everyday,
             "change Network Booster settings",
+            "SetAppMonitor",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
         self.set_app_monitor_inner(enabled).await
@@ -924,6 +930,8 @@ impl NetworkService {
             &hdr,
             crate::authz::Level::Everyday,
             "change Network Booster settings",
+            "SetAppLimit",
+            &format!("app={app:?} download_kbit={download_kbit:?} upload_kbit={upload_kbit:?}"),
         )
         .await?;
         self.set_app_limit_inner(app, download_kbit, upload_kbit)
@@ -942,6 +950,8 @@ impl NetworkService {
             &hdr,
             crate::authz::Level::Everyday,
             "change Network Booster settings",
+            "SetDualForce",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
         self.set_dual_force_inner(enabled).await
@@ -959,6 +969,8 @@ impl NetworkService {
             &hdr,
             crate::authz::Level::Everyday,
             "change Network Booster settings",
+            "SetGamePriority",
+            &format!("enabled={enabled:?}"),
         )
         .await?;
         self.set_game_priority_inner(enabled).await

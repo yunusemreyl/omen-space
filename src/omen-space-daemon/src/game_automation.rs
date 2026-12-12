@@ -606,13 +606,7 @@ impl GameAutomationService {
         power_profile: String,
         fan_mode: String,
     ) -> zbus::fdo::Result<String> {
-        crate::authz::require(
-            conn,
-            &hdr,
-            crate::authz::Level::Everyday,
-            "change app profiles",
-        )
-        .await?;
+        crate::authz::require(conn, &hdr, crate::authz::Level::Everyday, "change app profiles", "AddProfile", &format!("process_name={process_name:?} power_profile={power_profile:?} fan_mode={fan_mode:?}")).await?;
 
         Ok(self
             .add_profile_inner(process_name, power_profile, fan_mode)
@@ -629,6 +623,8 @@ impl GameAutomationService {
             &hdr,
             crate::authz::Level::Everyday,
             "change app profiles",
+            "RemoveProfile",
+            &format!("process_name={process_name:?}"),
         )
         .await?;
 
@@ -665,13 +661,7 @@ impl GameAutomationService {
         fan_mode: String,
         allow_on_battery: bool,
     ) -> zbus::fdo::Result<String> {
-        crate::authz::require(
-            conn,
-            &hdr,
-            crate::authz::Level::Everyday,
-            "change app profiles",
-        )
-        .await?;
+        crate::authz::require(conn, &hdr, crate::authz::Level::Everyday, "change app profiles", "SetGameModeTrigger", &format!("enabled={enabled:?} power_profile={power_profile:?} fan_mode={fan_mode:?} allow_on_battery={allow_on_battery:?}")).await?;
         self.set_game_mode_trigger_inner(enabled, power_profile, fan_mode, allow_on_battery)
             .await
     }
