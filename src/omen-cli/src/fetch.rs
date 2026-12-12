@@ -13,18 +13,201 @@ use std::time::Duration;
 
 use omen_types::{FanProxy, MuxProxy, PlatformProxy, PowerProxy, RgbProxy, SysMonProxy};
 
+const LOGO: [&str; 12] = [
+    "\x1b[38;2;0;162;255m         .::.         \x1b[0m",
+    "\x1b[38;2;20;140;255m       .::::::.       \x1b[0m",
+    "\x1b[38;2;40;120;255m     .::::::::::.     \x1b[0m",
+    "\x1b[38;2;60;100;255m   .::::::::::::::.   \x1b[0m",
+    "\x1b[38;2;80;80;255m  .::::::::::::::::.  \x1b[0m",
+    "\x1b[38;2;110;60;255m :::::::::::::::::::: \x1b[0m",
+    "\x1b[38;2;140;40;255m :::::::::::::::::::: \x1b[0m",
+    "\x1b[38;2;170;20;255m  '::::::::::::::::'  \x1b[0m",
+    "\x1b[38;2;200;0;255m   '::::::::::::::'   \x1b[0m",
+    "\x1b[38;2;170;20;255m     '::::::::::'     \x1b[0m",
+    "\x1b[38;2;140;40;255m       '::::::'       \x1b[0m",
+    "\x1b[38;2;0;162;255m         '::'         \x1b[0m",
+];
+
+fn label(text: &str) -> String {
+    format!("\x1b[1;36m{text}\x1b[0m")
+}
+
+fn parse_reply(reply: zbus::Result<String>) -> Value {
+    reply
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+struct Dashboard {
+    platform: PlatformProxy<'static>,
+    fan: FanProxy<'static>,
+    power: PowerProxy<'static>,
+    rgb: RgbProxy<'static>,
+    mux: Option<MuxProxy<'static>>,
+    sysmon: SysMonProxy<'static>,
+    system: Value,
+    conflicts: Value,
+    user: String,
+    hostname: String,
+    os_name: String,
+}
+
+impl Dashboard {
+    async fn new(conn: &zbus::Connection) -> Result<Self> {
+        let platform = PlatformProxy::new(conn).await?;
+        let fan = FanProxy::new(conn).await?;
+        let power = PowerProxy::new(conn).await?;
+        let rgb = RgbProxy::new(conn).await?;
+        let mux = MuxProxy::new(conn).await.ok();
+        let sysmon = SysMonProxy::new(conn).await?;
+
+        let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_else(|_| "omen-laptop".to_string())
+            .trim()
+            .to_string();
+
+        Ok(Self {
+            system: parse_reply(platform.get_hardware_dump_json().await),
+            conflicts: parse_reply(platform.check_conflicts().await),
+            os_name: get_os_release_name().unwrap_or_else(|| "Linux".into()),
+            platform,
+            fan,
+            power,
+            rgb,
+            mux,
+            sysmon,
+            user,
+            hostname,
+        })
+    }
+
+    async fn lines(&self) -> [String; 13] {
+        use crate::i18n::t;
+
+        let fan_json = parse_reply(self.fan.get_fan_info().await);
+        let power_json = parse_reply(self.power.get_power_profile().await);
+        let rgb_json = parse_reply(self.rgb.get_state().await);
+        let state_json = parse_reply(self.platform.get_state().await);
+        let sysmon_json = parse_reply(self.sysmon.get_diagnostics().await);
+        let gpu = match &self.mux {
+            Some(mux) => parse_reply(mux.get_gpu_info().await),
+            None => Value::Null,
+        };
+        let mut mux_mode = gpu["mode"].as_str().unwrap_or("Hybrid").to_owned();
+        if let Some(first) = mux_mode.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let product_name = self.system["system"]["product_name"]
+            .as_str()
+            .unwrap_or("HP OMEN Laptop");
+        let board_id = self.system["system"]["board_id"].as_str().unwrap_or("8BBE");
+        let kernel = self.system["system"]["kernel"].as_str().unwrap_or("Linux");
+        let cpu_name = self.system["system"]["cpu_name"]
+            .as_str()
+            .unwrap_or("Processor");
+
+        let power_active = power_json["active"].as_str().unwrap_or("balanced");
+        let pl1 = power_json["pl1_w"].as_i64().unwrap_or(0);
+        let pl2 = power_json["pl2_w"].as_i64().unwrap_or(0);
+        let undervolt_mv = power_json["undervolt_mv"].as_i64().unwrap_or(0);
+        let gpu_boost = gpu_boost_segment(&power_json);
+
+        let fan_mode = fan_json["mode"].as_str().unwrap_or("auto");
+        let fan1_rpm = fan_json["fans"]["1"]["current"].as_u64().unwrap_or(0);
+        let fan2_rpm = fan_json["fans"]["2"]["current"].as_u64().unwrap_or(0);
+
+        let battery_limit = state_json["battery_charge_limit"].as_u64().unwrap_or(100);
+
+        let rgb_mode = rgb_json["mode"].as_str().unwrap_or("static");
+
+        let conflict_clean = !self.conflicts["has_conflicts"].as_bool().unwrap_or(false);
+
+        let user_host_header = format!(
+            "\x1b[1;38;2;0;200;255m{}\x1b[0m@\x1b[1;38;2;180;0;255m{}\x1b[0m",
+            self.user, self.hostname
+        );
+        let separator = "\x1b[38;2;100;50;255m---------------------------------------\x1b[0m";
+
+        let cpu_temp = sysmon_json["cpu_temp"].as_f64().unwrap_or(0.0).round() as u32;
+        let gpu_temp = sysmon_json["gpu_temp"].as_f64().unwrap_or(0.0).round() as u32;
+        let conflict_status = if conflict_clean {
+            format!("\x1b[32m{}\x1b[0m", t("clean"))
+        } else {
+            format!("\x1b[31m{}\x1b[0m", t("warning"))
+        };
+
+        [
+            user_host_header,
+            separator.to_string(),
+            format!("{}: {} | {}: {kernel}", label(t("os")), self.os_name, label(t("kernel"))),
+            format!("{}: {product_name} ({board_id})", label(t("host"))),
+            format!("{}: {cpu_name}", label("CPU")),
+            format!(
+                "{}: \x1b[1;32m{power_active}\x1b[0m [PL1: {pl1}W / PL2: {pl2}W]",
+                label(t("power_profile"))
+            ),
+            format!(
+                "{}: CPU: {cpu_temp}°C | GPU: {gpu_temp}°C | Fan1: {fan1_rpm} RPM | Fan2: {fan2_rpm} RPM [\x1b[33m{fan_mode}\x1b[0m]",
+                label(t("thermal_fans"))
+            ),
+            format!(
+                "{}: \x1b[1;35m{mux_mode}\x1b[0m | {gpu_boost}{}: {undervolt_mv}mV",
+                label(t("gpu_mux")), label("UV")
+            ),
+            battery_line(&sysmon_json, battery_limit),
+            format!("{}: {rgb_mode}", label("RGB")),
+            format!("{}: {conflict_status}", label(t("conflicts"))),
+            "\x1b[40m   \x1b[41m   \x1b[42m   \x1b[43m   \x1b[44m   \x1b[45m   \x1b[46m   \x1b[47m   \x1b[0m".to_string(),
+            "\x1b[100m   \x1b[101m   \x1b[102m   \x1b[103m   \x1b[104m   \x1b[105m   \x1b[106m   \x1b[107m   \x1b[0m".to_string(),
+        ]
+    }
+}
+
+fn battery_line(sysmon_json: &Value, battery_limit: u64) -> String {
+    if let Some(bat) = sysmon_json.get("battery").filter(|b| !b.is_null()) {
+        let charge = bat["charge_pct"].as_u64().unwrap_or(0);
+        let health_str = bat["health_pct"]
+            .as_f64()
+            .map(|h| format!("{:.0}%", h))
+            .unwrap_or_else(|| "N/A".into());
+        let status_str = bat["status"].as_str().unwrap_or("Unknown");
+        let limit_str = if battery_limit < 100 {
+            format!(" (Care: {}%)", battery_limit)
+        } else {
+            String::new()
+        };
+        let time_str = crate::commands::system::battery_time_text(bat)
+            .map(|t| format!(" {}", t))
+            .unwrap_or_default();
+        format!(
+            "\x1b[1;36mBattery\x1b[0m: {}% [{}]{} | \x1b[1;36mHealth\x1b[0m: {}{}",
+            charge, status_str, time_str, health_str, limit_str
+        )
+    } else {
+        format!(
+            "\x1b[1;36m{}\x1b[0m: {}% {}",
+            crate::i18n::t("battery_care"),
+            battery_limit,
+            crate::i18n::t("limit")
+        )
+    }
+}
+
 pub async fn run_live_dashboard(conn: &zbus::Connection) -> Result<()> {
+    let dashboard = Dashboard::new(conn).await?;
     enable_raw_mode()?;
+    let result = run_dashboard(conn, dashboard).await;
+    let restore = disable_raw_mode();
+    execute!(stdout(), LeaveAlternateScreen, cursor::Show)?;
+    restore?;
+    result
+}
+
+async fn run_dashboard(conn: &zbus::Connection, dashboard: Dashboard) -> Result<()> {
     let mut out = stdout();
     execute!(out, EnterAlternateScreen, cursor::Hide)?;
-
-    let platform = PlatformProxy::new(conn).await?;
-    let fan = FanProxy::new(conn).await?;
-    let power = PowerProxy::new(conn).await?;
-    let rgb = RgbProxy::new(conn).await?;
-    let mux = MuxProxy::new(conn).await.ok();
-    let sysmon = SysMonProxy::new(conn).await?;
-
     let mut input = String::new();
     let mut logs: VecDeque<String> = VecDeque::with_capacity(3);
     logs.push_back(format!(
@@ -32,137 +215,15 @@ pub async fn run_live_dashboard(conn: &zbus::Connection) -> Result<()> {
         crate::i18n::t("ready")
     ));
 
-    let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .unwrap_or_else(|_| "omen-laptop".to_string())
-        .trim()
-        .to_string();
-
+    let mut info_lines = dashboard.lines().await;
     let mut last_tick = tokio::time::Instant::now();
     let mut need_redraw = true;
-
-    // Initial state fetch
-    let sys_json: Value =
-        serde_json::from_str(&platform.get_hardware_dump_json().await.unwrap_or_default())
-            .unwrap_or(Value::Null);
-    let mut fan_json: Value =
-        serde_json::from_str(&fan.get_fan_info().await.unwrap_or_default()).unwrap_or(Value::Null);
-    let mut power_json: Value =
-        serde_json::from_str(&power.get_power_profile().await.unwrap_or_default())
-            .unwrap_or(Value::Null);
-    let mut rgb_json: Value =
-        serde_json::from_str(&rgb.get_state().await.unwrap_or_default()).unwrap_or(Value::Null);
-    let mut state_json: Value =
-        serde_json::from_str(&platform.get_state().await.unwrap_or_default())
-            .unwrap_or(Value::Null);
-    let conflicts_json: Value =
-        serde_json::from_str(&platform.check_conflicts().await.unwrap_or_default())
-            .unwrap_or(Value::Null);
-    let mut sysmon_json: Value =
-        serde_json::from_str(&sysmon.get_diagnostics().await.unwrap_or_default())
-            .unwrap_or(Value::Null);
-
-    let os_name = get_os_release_name().unwrap_or_else(|| "Linux".to_string());
-
-    let ascii_logo = [
-        "\x1b[38;2;0;162;255m         .::.         \x1b[0m",
-        "\x1b[38;2;20;140;255m       .::::::.       \x1b[0m",
-        "\x1b[38;2;40;120;255m     .::::::::::.     \x1b[0m",
-        "\x1b[38;2;60;100;255m   .::::::::::::::.   \x1b[0m",
-        "\x1b[38;2;80;80;255m  .::::::::::::::::.  \x1b[0m",
-        "\x1b[38;2;110;60;255m :::::::::::::::::::: \x1b[0m",
-        "\x1b[38;2;140;40;255m :::::::::::::::::::: \x1b[0m",
-        "\x1b[38;2;170;20;255m  '::::::::::::::::'  \x1b[0m",
-        "\x1b[38;2;200;0;255m   '::::::::::::::'   \x1b[0m",
-        "\x1b[38;2;170;20;255m     '::::::::::'     \x1b[0m",
-        "\x1b[38;2;140;40;255m       '::::::'       \x1b[0m",
-        "\x1b[38;2;0;162;255m         '::'         \x1b[0m",
-    ];
-
     loop {
         if need_redraw {
             need_redraw = false;
-
-            let product_name = sys_json["system"]["product_name"]
-                .as_str()
-                .unwrap_or("HP OMEN Laptop");
-            let board_id = sys_json["system"]["board_id"].as_str().unwrap_or("8BBE");
-            let kernel = sys_json["system"]["kernel"].as_str().unwrap_or("Linux");
-            let cpu_name = sys_json["system"]["cpu_name"]
-                .as_str()
-                .unwrap_or("Processor");
-
-            let power_active = power_json["active"].as_str().unwrap_or("balanced");
-            let pl1 = power_json["pl1_w"].as_i64().unwrap_or(0);
-            let pl2 = power_json["pl2_w"].as_i64().unwrap_or(0);
-            let undervolt_mv = power_json["undervolt_mv"].as_i64().unwrap_or(0);
-            let gpu_boost = gpu_boost_segment(&power_json);
-
-            let fan_mode = fan_json["mode"].as_str().unwrap_or("auto");
-            let fan1_rpm = fan_json["fans"]["1"]["current"].as_u64().unwrap_or(0);
-            let fan2_rpm = fan_json["fans"]["2"]["current"].as_u64().unwrap_or(0);
-
-            let battery_limit = state_json["battery_charge_limit"].as_u64().unwrap_or(100);
-            let rgb_mode = rgb_json["mode"].as_str().unwrap_or("static");
-            let conflict_clean = !conflicts_json["has_conflicts"].as_bool().unwrap_or(false);
-
-            let mux_mode = if let Some(ref m) = mux {
-                let info_str = m.get_gpu_info().await.unwrap_or_default();
-                let info_json: Value = serde_json::from_str(&info_str).unwrap_or(Value::Null);
-
-                let mut display_mode = info_json["mode"].as_str().unwrap_or("Hybrid").to_string();
-                // capitalize first letter
-                if let Some(r) = display_mode.get_mut(0..1) {
-                    r.make_ascii_uppercase();
-                }
-                display_mode
-            } else {
-                "Hybrid".to_string()
-            };
-
-            let user_host_header = format!(
-                "\x1b[1;38;2;0;200;255m{}\x1b[0m@\x1b[1;38;2;180;0;255m{}\x1b[0m",
-                user, hostname
-            );
-            let separator = "\x1b[38;2;100;50;255m---------------------------------------\x1b[0m";
-
-            let cpu_temp = sysmon_json["cpu_temp"].as_f64().unwrap_or(0.0).round() as u32;
-            let gpu_temp = sysmon_json["gpu_temp"].as_f64().unwrap_or(0.0).round() as u32;
-            let info_lines = vec![
-                user_host_header,
-                separator.to_string(),
-                format!("\x1b[1;36m{}\x1b[0m: {} | \x1b[1;36m{}\x1b[0m: {}", crate::i18n::t("os"), os_name, crate::i18n::t("kernel"), kernel),
-                format!("\x1b[1;36m{}\x1b[0m: {} ({})", crate::i18n::t("host"), product_name, board_id),
-                format!("\x1b[1;36mCPU\x1b[0m: {}", cpu_name),
-                format!("\x1b[1;36m{}\x1b[0m: \x1b[1;32m{}\x1b[0m [PL1: {}W / PL2: {}W]", crate::i18n::t("power_profile"), power_active, pl1, pl2),
-                format!("\x1b[1;36m{}\x1b[0m: CPU: {}°C | GPU: {}°C | Fan1: {} RPM | Fan2: {} RPM [\x1b[33m{}\x1b[0m]", crate::i18n::t("thermal_fans"), cpu_temp, gpu_temp, fan1_rpm, fan2_rpm, fan_mode),
-                format!("\x1b[1;36m{}\x1b[0m: \x1b[1;35m{}\x1b[0m | {}\x1b[1;36mUV\x1b[0m: {}mV", crate::i18n::t("gpu_mux"), mux_mode, gpu_boost, undervolt_mv),
-                if let Some(bat) = sysmon_json.get("battery").filter(|b| !b.is_null()) {
-                    let charge = bat["charge_pct"].as_u64().unwrap_or(0);
-                    let health_str = bat["health_pct"].as_f64().map(|h| format!("{:.0}%", h)).unwrap_or_else(|| "N/A".into());
-                    let status_str = bat["status"].as_str().unwrap_or("Unknown");
-                    let limit_str = if battery_limit < 100 { format!(" (Care: {}%)", battery_limit) } else { String::new() };
-                    {
-                        let time_str = crate::commands::system::battery_time_text(bat).map(|t| format!(" {}", t)).unwrap_or_default();
-                        format!("\x1b[1;36mBattery\x1b[0m: {}% [{}]{} | \x1b[1;36mHealth\x1b[0m: {}{}", charge, status_str, time_str, health_str, limit_str)
-                    }
-                } else {
-                    format!("\x1b[1;36m{}\x1b[0m: {}% {}", crate::i18n::t("battery_care"), battery_limit, crate::i18n::t("limit"))
-                },
-                format!("\x1b[1;36mRGB\x1b[0m: {}", rgb_mode),
-                format!("\x1b[1;36m{}\x1b[0m: {}", crate::i18n::t("conflicts"), if conflict_clean { format!("\x1b[32m{}\x1b[0m", crate::i18n::t("clean")) } else { format!("\x1b[31m{}\x1b[0m", crate::i18n::t("warning")) }),
-                "\x1b[40m   \x1b[41m   \x1b[42m   \x1b[43m   \x1b[44m   \x1b[45m   \x1b[46m   \x1b[47m   \x1b[0m".to_string(),
-                "\x1b[100m   \x1b[101m   \x1b[102m   \x1b[103m   \x1b[104m   \x1b[105m   \x1b[106m   \x1b[107m   \x1b[0m".to_string(),
-            ];
-
             let mut row_idx: u16 = 1;
-            let max_lines = ascii_logo.len().max(info_lines.len());
-            for i in 0..max_lines {
-                let logo_part = ascii_logo
-                    .get(i)
-                    .copied()
-                    .unwrap_or("                      ");
-                let info_part = info_lines.get(i).map(|s| s.as_str()).unwrap_or("");
+            for (i, info_part) in info_lines.iter().enumerate() {
+                let logo_part = LOGO.get(i).copied().unwrap_or("                      ");
                 execute!(out, cursor::MoveTo(2, row_idx))?;
                 write!(out, "{}   {}\x1b[K", logo_part, info_part)?;
                 row_idx += 1;
@@ -209,7 +270,7 @@ pub async fn run_live_dashboard(conn: &zbus::Connection) -> Result<()> {
             out.flush()?;
         }
 
-        // Input Polling
+        let mut refresh = false;
         if event::poll(Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 match key.code {
@@ -238,26 +299,7 @@ pub async fn run_live_dashboard(conn: &zbus::Connection) -> Result<()> {
                             }
                             logs.push_back(result_log);
 
-                            // Refresh state immediately after command execution
-                            fan_json =
-                                serde_json::from_str(&fan.get_fan_info().await.unwrap_or_default())
-                                    .unwrap_or(Value::Null);
-                            power_json = serde_json::from_str(
-                                &power.get_power_profile().await.unwrap_or_default(),
-                            )
-                            .unwrap_or(Value::Null);
-                            rgb_json =
-                                serde_json::from_str(&rgb.get_state().await.unwrap_or_default())
-                                    .unwrap_or(Value::Null);
-                            state_json = serde_json::from_str(
-                                &platform.get_state().await.unwrap_or_default(),
-                            )
-                            .unwrap_or(Value::Null);
-                            sysmon_json = serde_json::from_str(
-                                &sysmon.get_diagnostics().await.unwrap_or_default(),
-                            )
-                            .unwrap_or(Value::Null);
-                            need_redraw = true;
+                            refresh = true;
                         }
                     }
                     _ => {}
@@ -265,169 +307,23 @@ pub async fn run_live_dashboard(conn: &zbus::Connection) -> Result<()> {
             }
         }
 
-        // Periodic telemetry refresh every 1s
-        if last_tick.elapsed() >= Duration::from_millis(1000) {
+        if refresh || last_tick.elapsed() >= Duration::from_secs(1) {
             last_tick = tokio::time::Instant::now();
-            fan_json = serde_json::from_str(&fan.get_fan_info().await.unwrap_or_default())
-                .unwrap_or(Value::Null);
-            power_json = serde_json::from_str(&power.get_power_profile().await.unwrap_or_default())
-                .unwrap_or(Value::Null);
-            rgb_json = serde_json::from_str(&rgb.get_state().await.unwrap_or_default())
-                .unwrap_or(Value::Null);
-            state_json = serde_json::from_str(&platform.get_state().await.unwrap_or_default())
-                .unwrap_or(Value::Null);
-            sysmon_json = serde_json::from_str(&sysmon.get_diagnostics().await.unwrap_or_default())
-                .unwrap_or(Value::Null);
+            info_lines = dashboard.lines().await;
             need_redraw = true;
         }
     }
-
-    disable_raw_mode()?;
-    execute!(out, LeaveAlternateScreen, cursor::Show)?;
     Ok(())
 }
 
 pub async fn print_omen_fetch(conn: &zbus::Connection) -> Result<()> {
-    let platform = PlatformProxy::new(conn).await?;
-    let fan = FanProxy::new(conn).await?;
-    let power = PowerProxy::new(conn).await?;
-    let rgb = RgbProxy::new(conn).await?;
-    let mux = MuxProxy::new(conn).await.ok();
-    let sysmon = SysMonProxy::new(conn).await?;
-
-    let sys_str = platform.get_hardware_dump_json().await.unwrap_or_default();
-    let sys_json: Value = serde_json::from_str(&sys_str).unwrap_or(Value::Null);
-
-    let fan_str = fan.get_fan_info().await.unwrap_or_default();
-    let fan_json: Value = serde_json::from_str(&fan_str).unwrap_or(Value::Null);
-
-    let power_str = power.get_power_profile().await.unwrap_or_default();
-    let power_json: Value = serde_json::from_str(&power_str).unwrap_or(Value::Null);
-
-    let rgb_str = rgb.get_state().await.unwrap_or_default();
-    let rgb_json: Value = serde_json::from_str(&rgb_str).unwrap_or(Value::Null);
-
-    let state_str = platform.get_state().await.unwrap_or_default();
-    let state_json: Value = serde_json::from_str(&state_str).unwrap_or(Value::Null);
-
-    let conflicts_str = platform.check_conflicts().await.unwrap_or_default();
-    let conflicts_json: Value = serde_json::from_str(&conflicts_str).unwrap_or(Value::Null);
-
-    let sysmon_str = sysmon.get_diagnostics().await.unwrap_or_default();
-    let sysmon_json: Value = serde_json::from_str(&sysmon_str).unwrap_or(Value::Null);
-
-    let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .unwrap_or_else(|_| "omen-laptop".to_string())
-        .trim()
-        .to_string();
-
-    let product_name = sys_json["system"]["product_name"]
-        .as_str()
-        .unwrap_or("HP OMEN Laptop");
-    let board_id = sys_json["system"]["board_id"].as_str().unwrap_or("8BBE");
-    let kernel = sys_json["system"]["kernel"].as_str().unwrap_or("Linux");
-    let cpu_name = sys_json["system"]["cpu_name"]
-        .as_str()
-        .unwrap_or("Processor");
-
-    let os_name = get_os_release_name().unwrap_or_else(|| "Linux".to_string());
-
-    let power_active = power_json["active"].as_str().unwrap_or("balanced");
-    let pl1 = power_json["pl1_w"].as_i64().unwrap_or(0);
-    let pl2 = power_json["pl2_w"].as_i64().unwrap_or(0);
-    let undervolt_mv = power_json["undervolt_mv"].as_i64().unwrap_or(0);
-    let gpu_boost = gpu_boost_segment(&power_json);
-
-    let fan_mode = fan_json["mode"].as_str().unwrap_or("auto");
-    let fan1_rpm = fan_json["fans"]["1"]["current"].as_u64().unwrap_or(0);
-    let fan2_rpm = fan_json["fans"]["2"]["current"].as_u64().unwrap_or(0);
-
-    let battery_limit = state_json["battery_charge_limit"].as_u64().unwrap_or(100);
-
-    let rgb_mode = rgb_json["mode"].as_str().unwrap_or("static");
-
-    let conflict_clean = !conflicts_json["has_conflicts"].as_bool().unwrap_or(false);
-
-    let mux_mode = if let Some(ref m) = mux {
-        let info_str = m.get_gpu_info().await.unwrap_or_default();
-        let info_json: Value = serde_json::from_str(&info_str).unwrap_or(Value::Null);
-
-        let mut display_mode = info_json["mode"].as_str().unwrap_or("Hybrid").to_string();
-        // capitalize first letter
-        if let Some(r) = display_mode.get_mut(0..1) {
-            r.make_ascii_uppercase();
-        }
-        display_mode
-    } else {
-        "Hybrid".to_string()
-    };
-
-    let user_host_header = format!(
-        "\x1b[1;38;2;0;200;255m{}\x1b[0m@\x1b[1;38;2;180;0;255m{}\x1b[0m",
-        user, hostname
-    );
-    let separator = "\x1b[38;2;100;50;255m---------------------------------------\x1b[0m";
-
-    let cpu_temp = sysmon_json["cpu_temp"].as_f64().unwrap_or(0.0).round() as u32;
-    let gpu_temp = sysmon_json["gpu_temp"].as_f64().unwrap_or(0.0).round() as u32;
-    let info_lines = vec![
-        user_host_header,
-        separator.to_string(),
-        format!("\x1b[1;36m{}\x1b[0m: {} | \x1b[1;36m{}\x1b[0m: {}", crate::i18n::t("os"), os_name, crate::i18n::t("kernel"), kernel),
-        format!("\x1b[1;36m{}\x1b[0m: {} ({})", crate::i18n::t("host"), product_name, board_id),
-        format!("\x1b[1;36mCPU\x1b[0m: {}", cpu_name),
-        format!("\x1b[1;36m{}\x1b[0m: \x1b[1;32m{}\x1b[0m [PL1: {}W / PL2: {}W]", crate::i18n::t("power_profile"), power_active, pl1, pl2),
-        format!("\x1b[1;36m{}\x1b[0m: CPU: {}°C | GPU: {}°C | Fan1: {} RPM | Fan2: {} RPM [\x1b[33m{}\x1b[0m]", crate::i18n::t("thermal_fans"), cpu_temp, gpu_temp, fan1_rpm, fan2_rpm, fan_mode),
-        format!("\x1b[1;36m{}\x1b[0m: \x1b[1;35m{}\x1b[0m | {}\x1b[1;36mUV\x1b[0m: {}mV", crate::i18n::t("gpu_mux"), mux_mode, gpu_boost, undervolt_mv),
-        if let Some(bat) = sysmon_json.get("battery").filter(|b| !b.is_null()) {
-            let charge = bat["charge_pct"].as_u64().unwrap_or(0);
-            let health_str = bat["health_pct"].as_f64().map(|h| format!("{:.0}%", h)).unwrap_or_else(|| "N/A".into());
-            let status_str = bat["status"].as_str().unwrap_or("Unknown");
-            let limit_str = if battery_limit < 100 { format!(" (Care: {}%)", battery_limit) } else { String::new() };
-            {
-                        let time_str = crate::commands::system::battery_time_text(bat).map(|t| format!(" {}", t)).unwrap_or_default();
-                        format!("\x1b[1;36mBattery\x1b[0m: {}% [{}]{} | \x1b[1;36mHealth\x1b[0m: {}{}", charge, status_str, time_str, health_str, limit_str)
-                    }
-        } else {
-            format!("\x1b[1;36m{}\x1b[0m: {}% {}", crate::i18n::t("battery_care"), battery_limit, crate::i18n::t("limit"))
-        },
-        format!("\x1b[1;36mRGB\x1b[0m: {}", rgb_mode),
-        format!("\x1b[1;36m{}\x1b[0m: {}", crate::i18n::t("conflicts"), if conflict_clean { format!("\x1b[32m{}\x1b[0m", crate::i18n::t("clean")) } else { format!("\x1b[31m{}\x1b[0m", crate::i18n::t("warning")) }),
-        "\x1b[40m   \x1b[41m   \x1b[42m   \x1b[43m   \x1b[44m   \x1b[45m   \x1b[46m   \x1b[47m   \x1b[0m".to_string(),
-        "\x1b[100m   \x1b[101m   \x1b[102m   \x1b[103m   \x1b[104m   \x1b[105m   \x1b[106m   \x1b[107m   \x1b[0m".to_string(),
-    ];
-
-    let ascii_logo = [
-        "\x1b[38;2;0;162;255m         .::.         \x1b[0m",
-        "\x1b[38;2;20;140;255m       .::::::.       \x1b[0m",
-        "\x1b[38;2;40;120;255m     .::::::::::.     \x1b[0m",
-        "\x1b[38;2;60;100;255m   .::::::::::::::.   \x1b[0m",
-        "\x1b[38;2;80;80;255m  .::::::::::::::::.  \x1b[0m",
-        "\x1b[38;2;110;60;255m :::::::::::::::::::: \x1b[0m",
-        "\x1b[38;2;140;40;255m :::::::::::::::::::: \x1b[0m",
-        "\x1b[38;2;170;20;255m  '::::::::::::::::'  \x1b[0m",
-        "\x1b[38;2;200;0;255m   '::::::::::::::'   \x1b[0m",
-        "\x1b[38;2;170;20;255m     '::::::::::'     \x1b[0m",
-        "\x1b[38;2;140;40;255m       '::::::'       \x1b[0m",
-        "\x1b[38;2;0;162;255m         '::'         \x1b[0m",
-        "",
-        "",
-        "",
-    ];
-
+    let dashboard = Dashboard::new(conn).await?;
     println!();
-    let max_lines = ascii_logo.len().max(info_lines.len());
-    for i in 0..max_lines {
-        let logo_part = ascii_logo
-            .get(i)
-            .copied()
-            .unwrap_or("                      ");
-        let info_part = info_lines.get(i).map(|s| s.as_str()).unwrap_or("");
-        println!("{}   {}", logo_part, info_part);
+    for (i, line) in dashboard.lines().await.iter().enumerate() {
+        let logo = LOGO.get(i).copied().unwrap_or("");
+        println!("{logo}   {line}");
     }
-    println!();
-
+    println!("   \n   \n");
     Ok(())
 }
 
@@ -889,9 +785,28 @@ fn gpu_boost_segment(power_json: &Value) -> String {
 }
 
 #[cfg(test)]
-mod gpu_boost_segment_tests {
-    use super::gpu_boost_segment;
+mod tests {
+    use super::{battery_line, gpu_boost_segment, parse_reply};
     use serde_json::json;
+
+    #[test]
+    fn invalid_reply_is_missing_telemetry() {
+        assert!(parse_reply(Ok("bad json".into())).is_null());
+        assert!(parse_reply(Err(zbus::Error::Failure("offline".into()))).is_null());
+    }
+
+    #[test]
+    fn battery_shows_only_active_limits() {
+        let data = json!({"battery":{"charge_pct":72,"status":"Charging","health_pct":94.7}});
+        assert_eq!(
+            plain(&battery_line(&data, 80)),
+            "Battery: 72% [Charging] | Health: 95% (Care: 80%)"
+        );
+        assert_eq!(
+            plain(&battery_line(&data, 100)),
+            "Battery: 72% [Charging] | Health: 95%"
+        );
+    }
 
     fn plain(s: &str) -> String {
         let mut out = String::new();

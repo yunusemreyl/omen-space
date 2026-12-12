@@ -422,6 +422,67 @@ pub struct ShapingStatus {
     pub dual_error: Option<String>,
 }
 
+// ── Security Service Proxy (Security tab) ─────────────────────────────────────
+#[proxy(
+    interface = "org.hp.omen.Security",
+    default_service = "org.hp.omen",
+    default_path = "/org/hp/omen/Security"
+)]
+pub trait Security {
+    /// JSON `SecurityStatus`: local checks, plus the online ones (BIOS,
+    /// firmware updates) from the last `CheckOnline`.
+    async fn get_status(&self) -> zbus::Result<String>;
+    /// Refresh the online checks (HP BIOS catalog, fwupd) and return the full
+    /// `SecurityStatus` JSON. Can take several seconds.
+    async fn check_online(&self) -> zbus::Result<String>;
+}
+
+/// How a Security status row is shown.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityLevel {
+    /// Green: protected / up to date.
+    Ok,
+    /// Neutral: worth knowing, nothing to fix (e.g. a distribution default).
+    Info,
+    /// Yellow: recommended to fix.
+    Warn,
+    /// Red: a known problem.
+    Bad,
+    /// Grey: could not be checked (tool missing, offline, not checked yet).
+    #[default]
+    Unknown,
+}
+
+/// One row of the Security status (`SecurityStatus::checks`).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityCheck {
+    /// Stable id: `secure_boot`, `module_signing`, `tpm`, `lockdown`,
+    /// `cpu_vulnerabilities`, `bios`, `firmware`, `disk_encryption`, `firewall`.
+    pub id: String,
+    pub level: SecurityLevel,
+    /// Short technical value ("Enabled", "TPM 2.0", "F.12 → F.14").
+    pub value: String,
+    /// Extra technical lines (vulnerability list, pending firmware updates…).
+    pub details: Vec<String>,
+}
+
+/// `Security.GetStatus` / `Security.CheckOnline` result.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityStatus {
+    pub checks: Vec<SecurityCheck>,
+    /// Unix time of the last online check, 0 = never.
+    pub online_checked_at: u64,
+}
+
+impl SecurityStatus {
+    pub fn check(&self, id: &str) -> Option<&SecurityCheck> {
+        self.checks.iter().find(|c| c.id == id)
+    }
+}
+
 // ── Rgb Service Proxy ─────────────────────────────────────────────────────────
 #[proxy(
     interface = "org.hp.omen.Rgb",

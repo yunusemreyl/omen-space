@@ -67,6 +67,13 @@ impl BiosUpdateChecker {
     }
 }
 
+/// The newest BIOS this build knows of for `board_id`, if newer than
+/// `installed` (no network, no notification). Used by the Security tab.
+pub(crate) fn known_latest_bios(board_id: &str, installed: &str) -> Option<String> {
+    let (latest, _) = fetch_hp_bios_catalog(board_id, installed);
+    is_version_newer(installed, &latest).then_some(latest)
+}
+
 fn fetch_hp_bios_catalog(board_id: &str, installed: &str) -> (String, String) {
     // Known HP OMEN / Victus motherboard latest validated BIOS versions catalog
     let mut catalog = std::collections::HashMap::new();

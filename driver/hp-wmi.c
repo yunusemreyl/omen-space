@@ -228,6 +228,20 @@ static const char *const omen_thermal_profile_force_v0_boards[] = {
 };
 
 /*
+ * DMI board names of Omen laptops on the legacy Omen thermal profile path
+ * (omen_thermal_profile_boards) whose firmware also takes the GPU
+ * cTGP/PPAB WMI calls (0x21 get / 0x22 set) used by the Victus S path.
+ * Without the 0x22 call the dGPU stays at its base TGP no matter which
+ * profile is picked.
+ *
+ * 8C58: OMEN Transcend 14-fb0xxx, RTX 4060 stuck at the 35 W default
+ *       (65 W max) in Performance even with nvidia-powerd running (#486).
+ */
+static const char *const omen_gpu_power_boards[] = {
+	"8C58",
+};
+
+/*
  * DMI board names of Omen laptops that have a thermal profile timer which
  * will cause the embedded controller to set the thermal profile back to
  * "balanced" when reaching zero.
@@ -1121,6 +1135,19 @@ static bool is_omen_thermal_profile(void)
 
 	return match_string(omen_thermal_profile_boards,
 			    ARRAY_SIZE(omen_thermal_profile_boards),
+			    board_name) >= 0;
+}
+
+/* Legacy-path Omen board whose firmware takes the GPU cTGP/PPAB calls. */
+static bool is_omen_gpu_power_board(void)
+{
+	const char *board_name = dmi_get_system_info(DMI_BOARD_NAME);
+
+	if (!board_name)
+		return false;
+
+	return match_string(omen_gpu_power_boards,
+			    ARRAY_SIZE(omen_gpu_power_boards),
 			    board_name) >= 0;
 }
 
@@ -2078,8 +2105,19 @@ static umode_t hp_wmi_attrs_is_visible(struct kobject *kobj,
 	    attr == &dev_attr_gpu_mux_supported_modes.attr)
 		return has_mux ? attr->mode : 0;
 
-	if (attr == &dev_attr_gpu_tgp.attr || attr == &dev_attr_gpu_ppab.attr)
-		return is_victus_s_thermal_profile() ? attr->mode : 0;
+	if (attr == &dev_attr_gpu_tgp.attr || attr == &dev_attr_gpu_ppab.attr) {
+		if (is_victus_s_thermal_profile())
+			return attr->mode;
+		/*
+		 * Legacy-path Omen boards: show the controls only if the
+		 * firmware answers the GPU mode query (0x21), so a BIOS that
+		 * rejects it keeps them hidden instead of showing dead files.
+		 */
+		if (is_omen_gpu_power_board() &&
+		    victus_s_gpu_thermal_profile_get(NULL, NULL, NULL, NULL) == 0)
+			return attr->mode;
+		return 0;
+	}
 
 	/*
 	 * Probe the chassis temp query once to decide visibility.
@@ -2594,8 +2632,11 @@ static int platform_profile_omen_set_ec(enum platform_profile_option profile)
 	 * support GPU power management (cTGP/PPAB) via the same WMI interface.
 	 * Apply GPU power settings based on the selected profile so that the
 	 * GPU is not stuck at its base TGP (e.g. 80 W on HP Omen Max 8D41, 8A50, 8E0F).
+	 * Some legacy-path Omen boards take the same calls (omen_gpu_power_boards,
+	 * e.g. 8C58 stuck at 35 W); victus_s_gpu_thermal_profile_set() skips
+	 * quietly if the firmware rejects them.
 	 */
-	if (is_victus_s_board) {
+	if (is_victus_s_board || is_omen_gpu_power_board()) {
 		switch (profile) {
 		case PLATFORM_PROFILE_PERFORMANCE:
 			gpu_ctgp_enable = true;
