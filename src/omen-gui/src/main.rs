@@ -17,6 +17,7 @@ mod keyboardrgb;
 mod monitoring;
 mod mux;
 mod performance_control;
+mod security;
 mod settings;
 mod settings_backup_ui;
 mod toast;
@@ -480,6 +481,8 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     let page_app_profiles = make_lazy_container();
     let page_settings = make_lazy_container();
     let scroll_app_profiles = wrap_scrollable(&page_app_profiles);
+    let page_security = make_lazy_container();
+    let scroll_security = wrap_scrollable(&page_security);
     let scroll_settings = wrap_scrollable(&page_settings);
 
     type LazyPageEntry = (gtk::Box, Box<dyn FnOnce() -> gtk::Widget>);
@@ -524,6 +527,13 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
                 }),
             ),
         );
+        map.insert(
+            "security",
+            (
+                page_security.clone(),
+                Box::new(|| security::build_page().upcast()),
+            ),
+        );
     }
 
     stack.add_named(&perf_root, Some("performance"));
@@ -532,6 +542,7 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
     stack.add_named(&scroll_mon, Some("monitoring"));
     stack.add_named(&scroll_rgb, Some("rgb"));
     stack.add_named(&scroll_app_profiles, Some("appprof"));
+    stack.add_named(&scroll_security, Some("security"));
     stack.add_named(&scroll_settings, Some("settings"));
 
     let ensure_page: Rc<dyn Fn(&str)> = {
@@ -581,6 +592,11 @@ fn render_ui(window: &adw::ApplicationWindow, initial_page: &str) {
             "omen-profiles-symbolic",
             i18n::t("nav_app_profiles"),
             "appprof",
+        ),
+        (
+            "omen-security-symbolic",
+            i18n::t("nav_security"),
+            "security",
         ),
     ];
 

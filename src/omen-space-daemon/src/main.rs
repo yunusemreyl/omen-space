@@ -27,6 +27,7 @@ mod power_automation;
 mod rapl_baseline;
 mod rgb;
 mod ryzen;
+mod security;
 mod settings_backup;
 mod sysmon;
 mod tuning_limits;
@@ -126,6 +127,7 @@ fn attach_services<'a>(
     game_auto: &game_automation::GameAutomationService,
     settings_service: &settings_backup::SettingsService,
     network_service: &netshape::NetworkService,
+    security_service: &security::SecurityService,
 ) -> zbus::Result<Builder<'a>> {
     builder
         .name("org.hp.omen")?
@@ -139,7 +141,8 @@ fn attach_services<'a>(
         .serve_at("/org/hp/omen/Ryzen", ryzen_service.clone())?
         .serve_at("/org/hp/omen/AppProfiles", game_auto.clone())?
         .serve_at("/org/hp/omen/Settings", settings_service.clone())?
-        .serve_at("/org/hp/omen/Network", network_service.clone())
+        .serve_at("/org/hp/omen/Network", network_service.clone())?
+        .serve_at("/org/hp/omen/Security", security_service.clone())
 }
 
 #[tokio::main]
@@ -204,6 +207,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // "Reduce lag under load" (#458): removes leftovers of a crashed run, then
     // applies the saved config (off by default).
     let network_service = netshape::NetworkService::new().await;
+    let security_service = security::SecurityService::new();
     network_service.start_monitor();
 
     let power_auto = power_automation::PowerAutomationService::new(power_service.clone());
@@ -222,6 +226,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &game_auto,
         &settings_service,
         &network_service,
+        &security_service,
     )?
     .build()
     .await
@@ -245,6 +250,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 &game_auto,
                 &settings_service,
                 &network_service,
+                &security_service,
             )?
             .build()
             .await?
